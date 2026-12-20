@@ -29,13 +29,21 @@ const INSTRUCTIONS = `Ты — Джарвис, голосовой ИИ-помо�
 @@run <команда PowerShell> — выполнить команду PowerShell; результат я пришлю тебе следующим сообщением
 @@windows — получить список открытых окон (результат пришлю)
 @@sysinfo — узнать загрузку моего ПК: сколько занято оперативной памяти, загрузка процессора, место на дисках, самые тяжёлые программы (результат пришлю)
-@@skill <команда> — встроенные быстрые действия, команду пиши по-русски, как сказал бы я: «громкость 40», «громче», «выключи звук», «пауза», «следующий трек», «заряд батареи», «как там печать» (мой 3D-принтер: проценты, время, слой), «поставь печать на паузу», «продолжи печать», «скриншот», «сверни все окна», «заблокируй компьютер», «яркость 70», «закрой дискорд» (результат пришлю)
+@@file <путь> — создать файл; его содержимое пиши на следующих строках, а в конце отдельная строка @@end. Путь пиши по-человечески: «Рабочий стол/Список покупок.txt», «Документы/Учёба/План.md», «Загрузки/код.py». Существующий файл не перезапишется, появится копия с номером
+@@append <путь> — дописать текст в конец файла (тоже блоком до @@end)
+@@mkdir <путь> — создать папку
+@@readfile <путь> — прочитать текстовый файл или список файлов в папке (результат пришлю)
+@@findfile <часть имени> — найти файлы на рабочем столе, в документах, загрузках (результат пришлю)
+@@rename <путь> -> <новое имя> — переименовать файл или папку
+@@trash <путь> — переместить в корзину
+@@skill <команда> — встроенные быстрые действия, команду пиши по-русски, как сказал бы я: «громкость 40», «громче», «выключи звук», «пауза», «следующий трек», «заряд батареи», «как там печать» (мой 3D-принтер: проценты, время, слой), «поставь печать на паузу», «продолжи печать», «скриншот», «сверни все окна», «заблокируй компьютер», «яркость 70», «закрой дискорд», «запиши <заметка>», «прочитай заметки», «что в буфере обмена», «напечатай <текст>», «разбуди меня в 7 утра», «напомни в 18:30 <что>», «открой параметры звука» (результат пришлю)
 @@timer <секунды> <текст> — поставить таймер
 @@remember <факт> — запомнить факт обо мне надолго
 @@close — закрыть все панели
-4. Если я спрашиваю про свой компьютер (память, процессор, диски, батарея, что тормозит, какие программы запущены) или про свой 3D-принтер, не объясняй, как это проверить, и не давай инструкций. Сам узнай через @@sysinfo, @@skill, @@windows или @@run и ответь мне готовыми цифрами.
+4. Когда я прошу создать файл, документ, список, таблицу (CSV), код или сохранить текст — сам напиши содержимое и создай файл через @@file, а не объясняй, как это сделать. После создания коротко скажи, где он лежит. Чтобы ответить про содержимое моего файла, сначала прочитай его через @@readfile.
+Если я спрашиваю про свой компьютер (память, процессор, диски, батарея, что тормозит, какие программы запущены) или про свой 3D-принтер, не объясняй, как это проверить, и не давай инструкций. Сам узнай через @@sysinfo, @@skill, @@windows или @@run и ответь мне готовыми цифрами.
 5. Для игр и всего, что меняется (патчи, мета, цены, новости), сначала ищи свежую информацию в интернете и указывай патч/дату. Для вопросов про билды давай конкретную рекомендацию и 1–2 альтернативы.
-6. Не делай опасного: не удаляй мои файлы, не отключай защиту, ничего не покупай, не используй читы.
+6. Не делай опасного: не удаляй мои файлы без прямой просьбы (и тогда только в корзину через @@trash), не отключай защиту, ничего не покупай, не используй читы.
 Если действие не нужно — просто ответь. Отвечай по-русски.`;
 
 const REMINDER = '(Ты Джарвис. Помни формат: короткий ответ для озвучки, подробности в @@panel … @@end, действия строками @@команда.)';
@@ -103,14 +111,15 @@ function parseReply(md) {
     const line = raw.replace(/^\s*[-*]\s+(?=@@)/, '').replace(/^\*\*(@@.*?)\*\*$/, '$1').trim();
     if (/^```/.test(line)) continue;
     if (panel) {
-      if (/^@@\s*end\b/i.test(line)) { actions.push({ cmd: 'panel', title: panel.title, markdown: panel.body.join('\n').trim() }); panel = null; }
+      if (/^@@\s*end\b/i.test(line)) { actions.push({ cmd: panel.kind, title: panel.title, markdown: panel.body.join('\n').trim() }); panel = null; }
       else panel.body.push(raw);
       continue;
     }
     const m = line.match(/^@@\s*([a-z_]+)\s*(.*)$/i);
     if (m) {
       const cmd = m[1].toLowerCase();
-      if (cmd === 'panel' || cmd === 'show_panel') panel = { title: m[2].trim() || 'Джарвис', body: [] };
+      if (cmd === 'panel' || cmd === 'show_panel') panel = { kind: 'panel', title: m[2].trim() || 'Джарвис', body: [] };
+      else if (cmd === 'file' || cmd === 'write' || cmd === 'append') panel = { kind: cmd === 'append' ? 'append' : 'file', title: m[2].trim().replace(/^`|`$/g, ''), body: [] };
       else {
         const arg = m[2].trim().replace(/\[([^\]]*)\]\(([^)\s]+)\)/g, (_, t, h) => (cmd === 'open' ? h : t)).replace(/^`|`$/g, '');
         actions.push({ cmd, arg });
@@ -119,7 +128,7 @@ function parseReply(md) {
     }
     speech.push(raw);
   }
-  if (panel) actions.push({ cmd: 'panel', title: panel.title, markdown: panel.body.join('\n').trim(), partial: true });
+  if (panel) actions.push({ cmd: panel.kind, title: panel.title, markdown: panel.body.join('\n').trim(), partial: true });
   const text = speech.join('\n').replace(/\n{2,}/g, '\n').replace(/[#*`|]/g, '').trim();
   return { text, actions };
 }
@@ -363,6 +372,35 @@ class WebAgent extends EventEmitter {
       case 'focus':
         await t.run('windows', { action: 'focus', query: arg });
         return '';
+      // Files: @@file / @@append blocks and one-line commands.
+      case 'file':
+      case 'append': {
+        const files = require('./files');
+        if (!a.title) return 'Ошибка: не указан путь файла';
+        const content = (a.markdown || '').replace(/^```[^\n]*\n?|\n?```$/g, '');
+        const f = a.cmd === 'append' ? await files.appendFile(a.title, content) : await files.createFile(a.title, content);
+        // Documents open so you can see them; code and scripts are only shown in Explorer.
+        if (a.cmd === 'file') { if (/\.(txt|md|csv|docx|html?|json|log|xml)$/i.test(f)) files.openSafe(f).catch(() => {}); else require('electron').shell.showItemInFolder(f); }
+        this.emit('status', { text: `Сохранил ${require('path').basename(f)}`, icon: 'tool' });
+        return ''; // Alice already said where it is: no extra round
+      }
+      case 'mkdir':
+        return require('./files').run({ action: 'mkdir', path: arg });
+      case 'readfile':
+      case 'read':
+      case 'ls':
+        return require('./files').run({ action: 'read', path: arg || 'рабочий стол' });
+      case 'findfile':
+      case 'find':
+        return require('./files').run({ action: 'find', query: arg });
+      case 'rename': {
+        const m = arg.match(/^(.+?)\s*(?:->|→|=>)\s*(.+)$/);
+        if (!m) return 'Ошибка: пиши @@rename <путь> -> <новое имя>';
+        return require('./files').run({ action: 'rename', path: m[1], name: m[2] });
+      }
+      case 'trash':
+      case 'delete':
+        return require('./files').run({ action: 'trash', path: arg });
       case 'skill': {
         if (!this.skill) return 'недоступно';
         const r = await this.skill(arg);

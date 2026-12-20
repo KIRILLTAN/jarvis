@@ -480,7 +480,7 @@
     $('.transcript .text').textContent = e.detail;
     submit(e.detail, 'voice');
   });
-  Voice.addEventListener('timeout', () => { if (view === 'listening') setView('idle'); });
+  Voice.addEventListener('timeout', () => { if (view === 'listening') { window.Sounds.play('stow'); setView('idle'); } });
   // "Стоп" / "Джарвис, хватит" / the wake word while he talks or thinks.
   Voice.addEventListener('interrupt', (e) => {
     TTS.stop();
@@ -526,7 +526,7 @@
     settings = s;
     window.Sounds.setEnabled(s.sounds !== false);
     applyTheme(await api.getTheme());
-    Voice.configure({ micDeviceId: s.micDeviceId, language: s.language, wakeEnabled: s.wakeEnabled, wakeWord: s.wakeWord, speechDefect: !!s.speechDefect });
+    Voice.configure({ micDeviceId: s.micDeviceId, language: s.language, wakeEnabled: s.wakeEnabled, wakeWord: s.wakeWord, speechDefect: !!s.speechDefect, listenWait: Number(s.listenWait) || 4 });
     if (!s.wakeEnabled) micDot.className = 'dot mic-dot';
   }
 

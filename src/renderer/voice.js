@@ -35,6 +35,11 @@
 
   // Said while Jarvis is talking or thinking: stop right away.
   const STOP_WORDS = /^(стоп|хватит|замолчи|помолчи|молчи|тихо|тише тише|достаточно|отмена|отмени|прекрати|заткнись|всё|все хватит|ладно хватит|понял|спасибо хватит|stop)$/;
+  // Sounds and filler words that are not a command, and phrases that mean "never mind".
+  const FILLER = /^((а|э|ээ|эм|мм|ммм|м|ну|так|угу|ага|хм|о|ой|ох|ах|и|вот|да|ну да|это|слушай|сейчас|щас|короче)\s*)+$/;
+  const CANCEL = /^(отмена|отмени|ничего|не надо|забудь|ошибся|ошибка|случайно|показалось|никак|нет|нет ничего|ничего не надо|всё нормально|все нормально|проехали|не тебе|я не тебе|извини)$/;
+  const isNothing = (t) => !t || t.replace(/[^а-яёa-z0-9]/gi, '').length < 2 || FILLER.test(t.toLowerCase().replace(/ё/g, 'е'));
+  const isCancel = (t) => CANCEL.test(String(t).toLowerCase().replace(/ё/g, 'е').replace(/[^а-яa-z ]/g, '').trim());
   const STOP_ANYWHERE = /(^|\s)(стоп|хватит|замолчи|помолчи|прекрати|заткнись)(\s|$)/;
 
   // Speech-defect mode: hissing sounds (lisp), р/л/в/г/й (burr) and vowel shades collapse,
@@ -201,7 +206,7 @@
     }
 
     async stop() {
-      clearTimeout(this.awakeTimer);
+      clearInterval(this.awakeTimer);
       if (this.node) { this.node.onaudioprocess = null; this.node.disconnect(); this.node = null; }
       if (this.stream) { this.stream.getTracks().forEach((t) => t.stop()); this.stream = null; }
       if (this.ctx) { await this.ctx.close().catch(() => {}); this.ctx = null; }
@@ -225,10 +230,33 @@
       this.setState('awake');
       this.pushToTalk = !!manual;
       this.emit('wake', { manual });
-      clearTimeout(this.awakeTimer);
-      this.awakeTimer = setTimeout(() => {
-        if (this.state === 'awake') { this.idle(); this.emit('timeout'); }
-      }, 9000);
+      this.awakeAt = Date.now();
+      this.heard = '';
+      this.heardAt = 0;
+      clearInterval(this.awakeTimer);
+      this.awakeTimer = setInterval(() => this.awakeTick(), 200);
+    }
+
+    // While waiting for a command: if nothing is said, close quickly (an accidental «Джарвис»);
+    // once he hears words, wait only for a short pause after the last one.
+    awakeTick() {
+      if (this.state !== 'awake') { clearInterval(this.awakeTimer); return; }
+      const now = Date.now();
+      const wait = (Number(this.cfg.listenWait) || 4) * 1000 + (this.pushToTalk ? 3000 : 0);
+      if (!this.heard) {
+        if (now - this.awakeAt > wait) this.giveUp();
+        return;
+      }
+      if (now - this.heardAt > 2200 || now - this.awakeAt > 20000) {
+        const t = this.heard;
+        if (isNothing(t) || isCancel(t)) this.giveUp();
+        else this.command(t);
+      }
+    }
+
+    giveUp() {
+      this.idle();
+      this.emit('timeout');
     }
 
     onPartial(text) {
@@ -238,11 +266,9 @@
         if (m.hit) { this.wake(false); this.emit('partial', m.rest); }
       } else if (this.state === 'awake') {
         const m = this.matchWake(text);
-        this.emit('partial', m.hit ? m.rest : text);
-        clearTimeout(this.awakeTimer);
-        this.awakeTimer = setTimeout(() => {
-          if (this.state === 'awake') { this.idle(); this.emit('timeout'); }
-        }, 6000);
+        const t = (m.hit ? m.rest : text).trim();
+        if (t && t !== this.heard) { this.heard = t; this.heardAt = Date.now(); }
+        this.emit('partial', t);
       } else if (this.state === 'busy') {
         // "Стоп" / "хватит" stops him; the wake word interrupts and listens for a new command.
         if (this.isEcho(text)) return;
@@ -259,12 +285,16 @@
       if (this.state === 'sleep') {
         const m = this.matchWake(text);
         if (!m.hit) return;
-        if (m.rest.split(' ').filter(Boolean).length >= 1 && m.rest.length > 2) this.command(m.rest);
-        else this.wake(false);
+        const rest = m.rest.trim();
+        if (isCancel(rest)) return; // «Джарвис… нет, ничего»
+        if (isNothing(rest)) this.wake(false);
+        else this.command(rest);
       } else if (this.state === 'awake') {
         const m = this.matchWake(text);
-        const cmd = m.hit ? m.rest : text;
-        if (cmd.length > 1) this.command(cmd);
+        const cmd = (m.hit ? m.rest : text).trim();
+        if (isCancel(cmd)) { this.giveUp(); return; } // «отмена», «ничего», «случайно»
+        if (isNothing(cmd)) { this.heard = ''; this.emit('partial', ''); return; } // «э», «ну», a cough
+        this.command(cmd);
       } else if (this.state === 'busy') {
         if (this.isEcho(text)) return;
         if (this.isStop(text)) { this.emit('interrupt', { stop: true }); return; }
@@ -279,14 +309,14 @@
     }
 
     command(text) {
-      clearTimeout(this.awakeTimer);
+      clearInterval(this.awakeTimer);
       this.setState('busy');
       this.emit('command', text);
     }
 
     // Called when Claude finished (and stopped speaking): back to wake-word mode.
     idle() {
-      clearTimeout(this.awakeTimer);
+      clearInterval(this.awakeTimer);
       if (this.stream && !this.cfg.wakeEnabled) { this.stop(); return; }
       if (this.stream) this.setState('sleep');
       else this.setState('off');

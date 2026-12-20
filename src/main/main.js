@@ -22,6 +22,8 @@ const updater = require('./updater');
 const memory = require('./memory');
 
 app.setAppUserModelId('com.kirilltan.jarvis');
+// Tests can run next to the installed Jarvis with their own profile.
+if (process.env.ISLAND_USERDATA) app.setPath('userData', process.env.ISLAND_USERDATA);
 // v2 renamed the app (Claude Island -> Jarvis): carry settings, memory, voice models and the Alice login over.
 (function migrateUserData() {
   try {
@@ -315,12 +317,7 @@ function setupIpc() {
       recentHeard.splice(15);
       text = applySpeechFixes(text);
     }
-    // "открой стим" and the like: launch the installed app right away, no need to ask the brain.
-    try {
-      const name = await apps.openFromCommand(text, { loose: !!settings.get('speechDefect') });
-      if (name) { send('agent:event', { type: 'done', text: `Открываю ${name}, сэр.`, source }); return; }
-    } catch (e) { console.error('apps', e); }
-    // Time, battery, volume, music, timers, screenshots, the 3D printer…: answered right here.
+    // Time, battery, volume, music, timers, files, notes, the 3D printer…: answered right here.
     try {
       const r = await skills.handle(text, { ui: tools.ui, printer, settings });
       if (r) {
@@ -330,6 +327,11 @@ function setupIpc() {
         return;
       }
     } catch (e) { console.error('skills', e); }
+    // "открой стим" and the like: launch the installed app right away, no need to ask the brain.
+    try {
+      const name = await apps.openFromCommand(text, { loose: !!settings.get('speechDefect') });
+      if (name) { send('agent:event', { type: 'done', text: `Открываю ${name}, сэр.`, source }); return; }
+    } catch (e) { console.error('apps', e); }
     // "сколько памяти занято": read it right here, no need to ask the brain how to check.
     if (sysinfo.isQuestion(text)) {
       try {
@@ -573,6 +575,8 @@ async function selfTest(dir) {
   await wait(4500); await shot(island, '7i-printer-done');
   log.push('skill time -> ' + JSON.stringify(await skills.handle('Джарвис, который час?', { ui: tools.ui, printer, settings })));
   log.push('skill help -> ' + JSON.stringify(await skills.handle('что ты умеешь', { ui: tools.ui, printer, settings })).slice(0, 80));
+  log.push('skill calc -> ' + JSON.stringify(await skills.handle('сколько будет пятнадцать процентов от двух тысяч', { ui: tools.ui, printer, settings })));
+  log.push('files resolve -> ' + require('./files').resolve('Документы/Учёба/план.txt'));
   log.push('tts text -> ' + require('./ttsText').prepare('Занято 13,8 из 15,8 ГБ, это 87 %. Открываю Steam.'));
   const ask = await new Promise((resolve) => {
     const apps = require('./apps');

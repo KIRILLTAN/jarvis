@@ -1,9 +1,11 @@
 // Quick local skills: answered instantly on this PC, no network and no neural network needed.
 // Each skill gets the cleaned command text and returns { say, panel? } or null if it doesn't apply.
-const { app, desktopCapturer, screen, shell } = require('electron');
+const { app, clipboard, desktopCapturer, screen, shell } = require('electron');
+const { spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');
-const { runPowerShell, runHelper } = require('./tools');
+const { runPowerShell, runHelper, launchRaised } = require('./tools');
+const files = require('./files');
 
 // ── Russian number words, as the recogniser writes them ("громкость пятьдесят") ──
 const NUM = {
@@ -11,19 +13,95 @@ const NUM = {
   десять: 10, одиннадцать: 11, двенадцать: 12, тринадцать: 13, четырнадцать: 14, пятнадцать: 15, шестнадцать: 16, семнадцать: 17,
   восемнадцать: 18, девятнадцать: 19, двадцать: 20, тридцать: 30, сорок: 40, пятьдесят: 50, шестьдесят: 60, семьдесят: 70,
   восемьдесят: 80, девяносто: 90, сто: 100, двести: 200, триста: 300, четыреста: 400, пятьсот: 500,
+  шестьсот: 600, семьсот: 700, восемьсот: 800, девятьсот: 900,
+  // other cases: "пятнадцать процентов от двух тысяч", "корень из восьмидесяти одного"
+  одного: 1, одному: 1, двух: 2, двум: 2, двумя: 2, трех: 3, трем: 3, тремя: 3, четырех: 4, четырем: 4, пяти: 5, шести: 6, семи: 7,
+  восьми: 8, девяти: 9, десяти: 10, одиннадцати: 11, двенадцати: 12, тринадцати: 13, четырнадцати: 14, пятнадцати: 15,
+  шестнадцати: 16, семнадцати: 17, восемнадцати: 18, девятнадцати: 19, двадцати: 20, тридцати: 30, сорока: 40, пятидесяти: 50,
+  шестидесяти: 60, семидесяти: 70, восьмидесяти: 80, девяноста: 90, ста: 100, двухсот: 200, трехсот: 300, четырехсот: 400,
+  пятисот: 500, шестисот: 600, семисот: 700, восьмисот: 800, девятисот: 900,
 };
 
-// Turns "двадцать пять" / "25" / "полчаса" into a number; returns null if none found.
-function parseNumber(s) {
-  const d = String(s).match(/\d+(?:[.,]\d+)?/);
-  if (d) return parseFloat(d[0].replace(',', '.'));
+const MULT = { тысяча: 1e3, тысячи: 1e3, тысяч: 1e3, тысячу: 1e3, миллион: 1e6, миллиона: 1e6, миллионов: 1e6, миллиард: 1e9, миллиарда: 1e9, миллиардов: 1e9 };
+const EXTRA = { полтора: 1.5, полторы: 1.5, ноля: 0, нуля: 0, нуль: 0 };
+
+// "две тысячи пятьсот двадцать" -> "2520" inside any phrase.
+function wordsToDigits(text) {
+  const out = [];
   let total = 0;
-  let found = false;
-  for (const w of String(s).toLowerCase().split(/[\s-]+/)) {
-    if (w in NUM) { total += NUM[w]; found = true; } else if (found) break;
+  let part = 0;
+  let inNum = false;
+  const flush = () => { if (inNum) out.push(String(total + part)); total = 0; part = 0; inNum = false; };
+  for (const w of String(text).split(/\s+/)) {
+    const k = w.toLowerCase().replace(/ё/g, 'е');
+    if (k in NUM || k in EXTRA) {
+      const v = k in NUM ? NUM[k] : EXTRA[k];
+      // "два три" are two numbers; "двадцать три" is one.
+      if (inNum && part && !(part % 10 === 0 && v < 10 && part % 100 !== 0) && !(part % 100 === 0 && v < 100)) flush();
+      part += v;
+      inNum = true;
+    } else if (k in MULT) {
+      total += (part || 1) * MULT[k];
+      part = 0;
+      inNum = true;
+    } else {
+      flush();
+      out.push(w);
+    }
   }
-  return found ? total : null;
+  flush();
+  return out.join(' ');
 }
+
+// Turns "двадцать пять" / "25" / "максимум" into a number; returns null if none found.
+function parseNumber(s) {
+  const t = wordsToDigits(String(s).toLowerCase());
+  const d = t.match(/\d+(?:[.,]\d+)?/);
+  if (d) return parseFloat(d[0].replace(',', '.'));
+  if (/(максимум|полную|на всю|до упора)/.test(t)) return 100;
+  if (/(минимум|ноль)/.test(t)) return 0;
+  if (/половин/.test(t)) return 50;
+  return null;
+}
+
+// ── calculator: "сколько будет двадцать пять умножить на четыре" ──
+function calc(text) {
+  let t = wordsToDigits(String(text).toLowerCase().replace(/ё/g, 'е'));
+  t = t
+    .replace(/(\d+(?:[.,]\d+)?)\s*(процент\S*|%)\s*от\s*(\d+(?:[.,]\d+)?)/g, '($1/100*$3)')
+    .replace(/(квадратн\S* )?корень( квадратный)? из/g, ' sqrt ')
+    .replace(/в квадрате/g, '^2').replace(/в кубе/g, '^3').replace(/в степени/g, '^')
+    .replace(/(умножить|умножь|помножить|умноженное|умножено|помножь) на|умножить|умножь|×|\bx\b/g, '*')
+    .replace(/(разделить|делить|поделить|деленное|поделенное|раздели|подели) на|разделить|÷|:/g, '/')
+    .replace(/плюс|прибавить/g, '+').replace(/минус|отнять|вычесть/g, '-')
+    .replace(/открой скобку|скобка открывается/g, '(').replace(/закрой скобку|скобка закрывается/g, ')')
+    .replace(/(\d),(\d)/g, '$1.$2')
+    .replace(/^(сколько будет|посчитай|вычисли|реши|подсчитай|сколько)\s*/, '')
+    .replace(/[=?]/g, '')
+    .trim();
+  if (!/^[\d.\s+\-*/^()]*(sqrt[\d.\s+\-*/^()]*)*$/.test(t) || !/\d/.test(t) || !/[+\-*/^]|sqrt/.test(t)) return null;
+  const tokens = t.match(/\d+(?:\.\d+)?|sqrt|[+\-*/^()]/g);
+  let i = 0;
+  const peek = () => tokens[i];
+  const eat = () => tokens[i++];
+  const primary = () => {
+    const tk = eat();
+    if (tk === '(') { const v = expr(); if (eat() !== ')') throw new Error('скобка'); return v; }
+    if (tk === '-') return -primary();
+    if (tk === 'sqrt') return Math.sqrt(power());
+    if (tk === undefined || !/^\d/.test(tk)) throw new Error('число');
+    return parseFloat(tk);
+  };
+  const power = () => { const b = primary(); if (peek() === '^') { eat(); return b ** power(); } return b; };
+  const term = () => { let v = power(); while (peek() === '*' || peek() === '/') { const op = eat(); const r = power(); v = op === '*' ? v * r : v / r; } return v; };
+  const expr = () => { let v = term(); while (peek() === '+' || peek() === '-') { const op = eat(); const r = term(); v = op === '+' ? v + r : v - r; } return v; };
+  try {
+    const v = expr();
+    if (i !== tokens.length || !Number.isFinite(v)) return null;
+    return Math.round(v * 10000) / 10000;
+  } catch { return null; }
+}
+const fmtNum = (v) => String(v).replace('.', ',');
 
 const pad = (n) => String(n).padStart(2, '0');
 const DAYS = ['воскресенье', 'понедельник', 'вторник', 'среда', 'четверг', 'пятница', 'суббота'];
@@ -89,6 +167,77 @@ async function closeApp(name) {
   return best.w.title && best.w.title.length <= 30 ? best.w.title : best.w.process;
 }
 
+
+// ── helpers for the skills below ──
+const SITES = [
+  [/^(ютуб|youtube|ютюб|you tube)$/, 'https://www.youtube.com'], [/^(вк|вконтакте|в контакте|vk)$/, 'https://vk.com'],
+  [/^(гугл|google)$/, 'https://www.google.com'], [/^(яндекс|yandex)$/, 'https://ya.ru'], [/^(почту|почта|gmail|джимейл|гмейл)$/, 'https://mail.google.com'],
+  [/^(яндекс почту|яндекс почта)$/, 'https://mail.yandex.ru'], [/^(твич|twitch)$/, 'https://www.twitch.tv'], [/^(гитхаб|github)$/, 'https://github.com'],
+  [/^(википедию|википедия|вики)$/, 'https://ru.wikipedia.org'], [/^(карты|яндекс карты|карту)$/, 'https://yandex.ru/maps'],
+  [/^(переводчик|гугл переводчик|яндекс переводчик)$/, 'https://translate.yandex.ru'], [/^(чат ?gpt|чат джипити|чатгпт|чат гпт)$/, 'https://chatgpt.com'],
+  [/^(озон|ozon)$/, 'https://www.ozon.ru'], [/^(вайлдберриз|wildberries|вб)$/, 'https://www.wildberries.ru'], [/^(авито|avito)$/, 'https://www.avito.ru'],
+  [/^(кинопоиск)$/, 'https://www.kinopoisk.ru'], [/^(погоду|погода)$/, 'https://yandex.ru/pogoda'],
+];
+const SETTINGS_PAGES = [
+  [/звук|громкост|аудио/, 'ms-settings:sound'], [/экран|диспле|разрешени/, 'ms-settings:display'], [/блют|bluetooth|устройств/, 'ms-settings:bluetooth'],
+  [/вай ?фай|wi-?fi|вайфай/, 'ms-settings:network-wifi'], [/сет[ьи]|интернет/, 'ms-settings:network-status'], [/батаре|питани|энерги|экономи/, 'ms-settings:powersleep'],
+  [/мыш|тачпад/, 'ms-settings:mousetouchpad'], [/клавиатур|ввод/, 'ms-settings:typing'], [/приложени|программ/, 'ms-settings:appsfeatures'],
+  [/обновлени|апдейт/, 'ms-settings:windowsupdate'], [/фон|обои|персонализац/, 'ms-settings:personalization-background'], [/тем[аыу]/, 'ms-settings:themes'],
+  [/уведомлени/, 'ms-settings:notifications'], [/микрофон/, 'ms-settings:privacy-microphone'], [/камер/, 'ms-settings:privacy-webcam'],
+  [/конфиденциальн|приватн/, 'ms-settings:privacy'], [/игр|игровой/, 'ms-settings:gaming-gamemode'], [/хранилищ|диск|место/, 'ms-settings:storagesense'],
+  [/дат[аы]|врем/, 'ms-settings:dateandtime'], [/язык|раскладк/, 'ms-settings:regionlanguage'], [/принтер|сканер/, 'ms-settings:printers'],
+  [/учетн|аккаунт|пароль|вход/, 'ms-settings:signinoptions'], [/автозагрузк|автозапуск/, 'ms-settings:startupapps'],
+  [/режим (полета|в самолете)|самолет/, 'ms-settings:network-airplanemode'], [/ночн/, 'ms-settings:nightlight'], [/цвет/, 'ms-settings:colors'],
+  [/систем|о компьютере|характеристик/, 'ms-settings:about'],
+];
+const SYSTEM_APPS = [
+  [/^диспетчер задач$/, 'taskmgr'], [/^панель управления$/, 'control'], [/^(проводник|мой компьютер|этот компьютер)$/, 'explorer'],
+  [/^корзин[уа]$/, 'shell:RecycleBinFolder'], [/^калькулятор$/, 'calc'], [/^блокнот$/, 'notepad'], [/^(командн\S* строк\S*|консоль|cmd)$/, 'cmd'],
+  [/^(терминал|powershell|пауэршелл|повершел)$/, 'wt'], [/^(редактор реестра|реестр)$/, 'regedit'], [/^диспетчер устройств$/, 'devmgmt.msc'],
+  [/^(ножницы|snipping tool)$/, 'snippingtool'], [/^(paint|паинт|пэйнт|пейнт)$/, 'mspaint'], [/^управление дисками$/, 'diskmgmt.msc'],
+  [/^сведения о системе$/, 'msinfo32'], [/^(экранн\S* клавиатур\S*)$/, 'osk'], [/^(лупу|лупа)$/, 'magnify'],
+];
+const FOLDER_RE = /^(рабочий стол|документы|загрузки|изображения|картинки|фото|музыку|музыка|видео|скриншоты|снимки экрана|заметки|домашнюю папку)$/;
+
+// Starts a program, URI (ms-settings:) or shell folder and brings its window to the front.
+function start(target) {
+  return launchRaised(() => {
+    spawn('cmd.exe', ['/c', 'start', '""', target], { windowsHide: true, detached: true, stdio: 'ignore' }).unref();
+  });
+}
+
+// "покупки" / "файл покупки на рабочем столе" -> { dir, name }
+function nameAndPlace(text) {
+  const place = files.placeIn(text);
+  let name = (place ? place.rest : text)
+    .replace(/^(с |под )?(названием|именем|имя|название)\s+/, '')
+    .replace(/^(который|которая|которое) (называется|будет называться)\s+/, '')
+    .replace(/^(новый|новую|новое)\s+/, '')
+    .replace(/[«»"]/g, '')
+    .trim();
+  return { dir: place ? place.dir : app.getPath('desktop'), name, where: place ? files.pretty(place.dir) : 'Рабочий стол' };
+}
+const placeWord = (where) => ({ 'Рабочий стол': 'на рабочем столе', Документы: 'в документах', Загрузки: 'в загрузках', Изображения: 'в изображениях' }[where] || `в папке ${where}`);
+
+async function bestFile(query) {
+  const found = await files.find(query, { limit: 8 });
+  return { found, best: found[0] && found[0].score >= 60 ? found[0] : null };
+}
+
+// Next time for "в семь утра" / "в 18 30".
+function nextClock(h, m, period) {
+  const now = new Date();
+  if (period === 'утра' && h === 12) h = 0;
+  if ((period === 'вечера' || period === 'дня') && h < 12) h += 12;
+  if (period === 'ночи' && h === 12) h = 0;
+  const cands = [];
+  for (const add of [0, 1]) {
+    const d = new Date(now); d.setDate(d.getDate() + add); d.setHours(h, m, 0, 0); cands.push(d);
+    if (!period && h < 12) { const e = new Date(d); e.setHours(h + 12); cands.push(e); }
+  }
+  return cands.filter((d) => d > now).sort((a, b) => a - b)[0];
+}
+
 // ── the skills ──
 // ctx: { ui: { timer(seconds, text), status(text) }, settings, printer }
 const SKILLS = [
@@ -101,7 +250,13 @@ const SKILLS = [
         title: 'Что умеет Джарвис',
         markdown: [
           '### Сразу, без интернета',
-          '- «Открой стим / дискорд / клод», «закрой браузер»',
+          '- «Открой стим / дискорд / клод», «закрой браузер», «открой ютуб», «открой параметры звука»',
+          '- «Создай папку проекты», «создай файл покупки», «создай вордовский документ доклад в документах»',
+          '- «Найди файл реферат», «открой файл отчёт», «удали файл покупки» (в корзину), «переименуй файл X в Y»',
+          '- «Запиши купить хлеб» (заметки), «прочитай заметки», «что в буфере обмена», «напечатай …» (в любое окно)',
+          '- «Сколько будет 25 умножить на 4», «15 процентов от 2000»',
+          '- «Разбуди меня в 7 утра», «напомни в 18:30 позвонить маме»',
+          '- «Загугли …», «найди на ютубе …»',
           '- «Сколько памяти занято?», «какой заряд?»',
           '- «Громкость 40», «громче», «тише», «выключи звук»',
           '- «Пауза», «следующий трек», «предыдущий трек»',
@@ -112,14 +267,260 @@ const SKILLS = [
           '- «Как там печать?», «поставь печать на паузу» (3D-принтер)',
           '### Через нейросеть',
           '- Любые вопросы, поиск в интернете, сборки и билды для игр',
+          '- «Создай файл с рецептом плова», «сохрани этот список в документы»: напишет и сохранит сам',
           '- Таблицы и подробности в панелях на экране',
           '- Действия на ПК: окна, клавиши, команды',
           '### Голосом',
           '- «Джарвис, …» в любой момент, «стоп» или «хватит», чтобы перебить',
+          '- Сработал случайно? Просто молчи или скажи «отмена»',
           '- Нажатие на островок тоже останавливает речь, F2 прячет островок',
         ].join('\n'),
       },
     }),
+  },
+  {
+    name: 'calc',
+    digits: true,
+    re: /^(сколько будет|посчитай|вычисли|подсчитай|реши пример|сколько) .*\d|^(сколько будет|посчитай|вычисли|подсчитай) /,
+    run: (t) => {
+      const v = calc(t);
+      return v === null ? null : { say: `Будет ${fmtNum(v)}.` };
+    },
+  },
+  {
+    name: 'alarm',
+    digits: true,
+    re: /(будильник|разбуди|напомни|напоминание)( [^ ]+)*? (в|на) \d{1,2}([: .]\d{1,2})?( (утра|вечера|дня|ночи|часов|часа|час))?/,
+    run: async (t, ctx) => {
+      if (/через/.test(t)) return null; // "через 10 минут" is a timer
+      const m = t.match(/ (?:в|на) (\d{1,2})(?:[: .](\d{1,2}))?(?: (утра|вечера|дня|ночи))?/);
+      if (!m) return null;
+      const h = +m[1];
+      const min = m[2] ? +m[2] : 0;
+      if (h > 23 || min > 59) return null;
+      if (/^(будильник|поставь будильник)/.test(t) === false && !/(будильник|разбуди|напомни)/.test(t)) return null;
+      const when = nextClock(h, min, m[3]);
+      if (!when) return null;
+      const seconds = Math.round((when - Date.now()) / 1000);
+      const wake = /(будильник|разбуди)/.test(t);
+      const about = t.replace(m[0], ' ')
+        .replace(/^\s*(поставь|заведи|включи|установи)?\s*(будильник|напоминание|разбуди|напомни)\s*(меня|мне)?/, '')
+        .replace(/^\s*(чтобы|что|про|о том что)\s+/, '')
+        .replace(/(часов|часа|час)(?=\s|$)/, '')
+        .replace(/\s+/g, ' ').trim();
+      const text = wake ? 'Доброе утро, сэр. Пора вставать.' : about ? `Напоминаю: ${about}` : 'Вы просили напомнить, сэр.';
+      ctx.ui.timer(seconds, text);
+      const hh = when.getHours();
+      const tomorrow = when.getDate() !== new Date().getDate() ? ' завтра' : '';
+      return { say: `${wake ? 'Разбужу' : 'Напомню'}${tomorrow} в ${hh}:${pad(when.getMinutes())}, сэр.` };
+    },
+  },
+  {
+    name: 'open-folder',
+    re: /^(открой|покажи|зайди в|перейди в) (папку )?(рабочий стол|документы|загрузки|изображения|картинки|фото|музыку|музыка|видео|скриншоты|снимки экрана|заметки|мои заметки|домашнюю папку)$/,
+    run: async (t) => {
+      const name = t.replace(/^(открой|покажи|зайди в|перейди в) (папку )?/, '').replace(/^мои /, '');
+      if (name === 'заметки') {
+        const f = path.join(files.notesDir(), 'Заметки.txt');
+        if (!fs.existsSync(f)) return { say: 'Заметок пока нет, сэр. Скажите «запиши…», и я начну.' };
+        shell.openPath(f);
+        return { say: 'Открываю заметки.' };
+      }
+      const dir = files.resolve(name);
+      fs.mkdirSync(dir, { recursive: true });
+      await start(dir);
+      return { say: '' };
+    },
+  },
+  {
+    name: 'open-site',
+    re: /^(открой|зайди на|зайди в|перейди на|открой сайт) (.+)$/,
+    run: async (t) => {
+      const what = t.replace(/^(открой сайт|открой|зайди на|зайди в|перейди на)\s+/, '');
+      const site = SITES.find(([re]) => re.test(what));
+      if (!site) return null;
+      await shell.openExternal(site[1]);
+      return { say: '' };
+    },
+  },
+  {
+    name: 'open-system',
+    re: /^(открой|запусти|покажи|зайди в) (.+)$/,
+    run: async (t, ctx) => {
+      const what = t.replace(/^(открой|запусти|покажи|зайди в)\s+/, '');
+      if (/^(свои|твои|настройки джарвиса|настройки островка)/.test(what) || /^настройки (джарвиса|островка|программы)$/.test(what)) return { say: 'Открываю мои настройки.', openSettings: 'account' };
+      const settingsM = what.match(/^(параметры|настройки)( windows| виндоус| винды| системы)?( (.+))?$/);
+      if (settingsM) {
+        const page = settingsM[4] ? (SETTINGS_PAGES.find(([re]) => re.test(settingsM[4])) || [])[1] : 'ms-settings:';
+        if (!page) return null;
+        await start(page);
+        return { say: '' };
+      }
+      const sys = SYSTEM_APPS.find(([re]) => re.test(what));
+      if (!sys) return null;
+      let target = sys[1];
+      if (target === 'wt' && !fs.existsSync(path.join(process.env.LOCALAPPDATA || '', 'Microsoft', 'WindowsApps', 'wt.exe'))) target = 'powershell';
+      await start(target);
+      return { say: '' };
+    },
+  },
+  {
+    name: 'web-search',
+    re: /^(загугли|погугли|найди в (интернете|гугле|яндексе|сети)|поищи в (интернете|гугле|яндексе|сети)|поиск в (интернете|гугле|яндексе)|найди на ютубе|поищи на ютубе|включи на ютубе) (.+)$/,
+    run: async (t) => {
+      const m = t.match(/^(загугли|погугли|найди в (интернете|гугле|яндексе|сети)|поищи в (интернете|гугле|яндексе|сети)|поиск в (интернете|гугле|яндексе)|найди на ютубе|поищи на ютубе|включи на ютубе) (.+)$/);
+      const q = m[5];
+      const url = /ютуб/.test(m[1]) ? `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}`
+        : /яндекс/.test(m[1]) ? `https://ya.ru/search/?text=${encodeURIComponent(q)}`
+          : `https://www.google.com/search?q=${encodeURIComponent(q)}`;
+      await shell.openExternal(url);
+      return { say: `Ищу «${q}».` };
+    },
+  },
+  {
+    name: 'mkdir',
+    re: /^(создай|сделай|создать|сделать|заведи) (новую )?папку( .+)?$/,
+    run: async (t) => {
+      const { dir, name: raw, where } = nameAndPlace(t.replace(/^(создай|сделай|создать|сделать|заведи) (новую )?папку\s*/, ''));
+      const name = raw.replace(/^для\s+/, '');
+      const full = await files.makeDir(path.join(dir, name || 'Новая папка'));
+      return { say: `Создал папку «${path.basename(full)}» ${placeWord(where)}, сэр.` };
+    },
+  },
+  {
+    name: 'mkfile',
+    re: /^(создай|сделай|создать|сделать|заведи) (новый |новую |новое )?(пустой )?(текстов[а-я]* |вордовск[а-я]* |word )?(файл|документ|таблиц[уа]|текстовик)( .+)?$/,
+    run: async (t) => {
+      let rest = t.replace(/^(создай|сделай|создать|сделать|заведи) (новый |новую |новое )?(пустой )?(текстов[а-я]* |вордовск[а-я]* |word )?(файл|документ|таблиц[уа]|текстовик)\s*/, '');
+      const ext = /(вордовск|word|ворд)/.test(t) ? '.docx' : /таблиц|эксель|excel/.test(t) ? '.csv' : '.txt';
+      let content = '';
+      const cm = rest.match(/(^|\s)(с текстом|со словами|с надписью)\s+(.+)$/);
+      if (cm) { content = cm[3]; rest = rest.slice(0, cm.index); }
+      const { dir, name, where } = nameAndPlace(rest);
+      // "файл с рецептом плова", "документ про космос": the text has to be written, that's for the brain.
+      if (/^(с|со|про|о|об|для|где|в котором|на тему|и)(\s|$)/.test(name) || name.split(' ').length > 4) return null;
+      const full = await files.createFile(path.join(dir, (name || (ext === '.txt' ? 'Новый текстовый документ' : 'Новый документ')) + ext), content, { open: true });
+      return { say: `Создал ${path.basename(full)} ${placeWord(where)} и открыл его.` };
+    },
+  },
+  {
+    name: 'note',
+    re: /^(запиши|запиши в заметки|создай заметку|сделай заметку|добавь заметку|добавь в заметки|заметка|новая заметка|запиши себе)( что)?\s+(.+)$/,
+    run: async (t) => {
+      const text = t.replace(/^(запиши в заметки|запиши себе|запиши|создай заметку|сделай заметку|добавь заметку|добавь в заметки|новая заметка|заметка)( что)?\s+/, '');
+      if (text.length < 2 || /(буфер|скопированное|скопировал).* в файл/.test(text) || /^в (файл|документ|таблицу)/.test(text)) return null;
+      const d = new Date();
+      const stamp = `${pad(d.getDate())}.${pad(d.getMonth() + 1)}.${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+      await files.appendFile(path.join(files.notesDir(), 'Заметки.txt'), `${stamp} — ${text.charAt(0).toUpperCase() + text.slice(1)}`);
+      return { say: 'Записал, сэр.' };
+    },
+  },
+  {
+    name: 'notes-read',
+    re: /^(прочитай|покажи|что в|какие у меня|мои|последние) (мои )?заметк[а-я]*$/,
+    run: async () => {
+      const f = path.join(files.notesDir(), 'Заметки.txt');
+      if (!fs.existsSync(f)) return { say: 'Заметок пока нет, сэр.' };
+      const lines = (await files.readFile(f, 200000)).text.split(/\r?\n/).filter(Boolean);
+      const last = lines.slice(-3).map((l) => l.replace(/^[\d.]+ [\d:]+ — /, ''));
+      return {
+        say: `Последние заметки: ${last.join('. ')}.`,
+        panel: { title: 'Заметки', markdown: lines.slice(-40).reverse().map((l) => `- ${l}`).join('\n') + `\n\n_Файл: Документы › Джарвис › Заметки.txt_` },
+      };
+    },
+  },
+  {
+    name: 'file-find',
+    re: /^(найди|поищи|где|где лежит|где находится|покажи где) (мой |мою |моё |мое )?(файл|документ|папк[уа]|фотк[уа]|картинк[уа]) (.+)$/,
+    run: async (t) => {
+      const q = t.replace(/^(найди|поищи|где|где лежит|где находится|покажи где) (мой |мою |моё |мое )?(файл|документ|папк[уа]|фотк[уа]|картинк[уа])\s+/, '');
+      const { found, best } = await bestFile(q);
+      if (!found.length) return { say: `Не нашёл «${q}» на рабочем столе, в документах и загрузках.` };
+      if (best) shell.showItemInFolder(best.path);
+      return {
+        say: found.length === 1 ? `Нашёл: ${best.name}, ${files.pretty(path.dirname(best.path))}.` : `Нашёл ${found.length}. Самый подходящий: ${found[0].name}.`,
+        panel: { title: `Поиск: ${q}`, markdown: found.map((o) => `- ${o.dir ? '📁' : '📄'} **${o.name}** — ${files.pretty(path.dirname(o.path))}`).join('\n') },
+      };
+    },
+  },
+  {
+    name: 'file-open',
+    re: /^(открой|запусти|покажи) (мой |мою |моё |мое )?(файл|документ|фотк[уа]|картинк[уа]|видео|презентаци[юя]|таблиц[уа]) (.+)$/,
+    run: async (t) => {
+      const q = t.replace(/^(открой|запусти|покажи) (мой |мою |моё |мое )?(файл|документ|фотк[уа]|картинк[уа]|видео|презентаци[юя]|таблиц[уа])\s+/, '');
+      const { best } = await bestFile(q);
+      if (!best) return { say: `Не нашёл файл «${q}», сэр.` };
+      const how = await files.openSafe(best.path);
+      return { say: how === 'shown' ? `${best.name} — это программа, показал её в папке.` : `Открываю ${best.name}.` };
+    },
+  },
+  {
+    name: 'file-trash',
+    re: /^(удали|удалить|убери в корзину|выкинь|отправь в корзину) (файл|папку|документ) (.+)$/,
+    run: async (t) => {
+      const q = t.replace(/^(удали|удалить|убери в корзину|выкинь|отправь в корзину) (файл|папку|документ)\s+/, '');
+      const { found } = await bestFile(q);
+      const exact = found.filter((o) => o.score >= 80);
+      if (!exact.length) return { say: `Не нашёл «${q}». Скажите точное имя.` };
+      if (exact.length > 1 && exact[0].score === exact[1].score) {
+        return { say: 'Нашёл несколько похожих, уточните какой.', panel: { title: `Удалить: ${q}`, markdown: exact.map((o) => `- ${o.name} — ${files.pretty(path.dirname(o.path))}`).join('\n') } };
+      }
+      await files.trash(exact[0].path);
+      return { say: `${exact[0].name} в корзине, сэр. Его можно оттуда вернуть.` };
+    },
+  },
+  {
+    name: 'file-rename',
+    re: /^переименуй (файл|папку|документ) (.+) в (.+)$/,
+    run: async (t) => {
+      const m = t.match(/^переименуй (файл|папку|документ) (.+) в (.+)$/);
+      const { found } = await bestFile(m[2]);
+      if (!found.length || found[0].score < 80) return { say: `Не нашёл «${m[2]}».` };
+      const full = await files.rename(found[0].path, m[3]);
+      return { say: `Готово, теперь он называется ${path.basename(full)}.` };
+    },
+  },
+  {
+    name: 'clipboard-read',
+    re: /^(что (у меня )?в буфере( обмена)?|прочитай (мне )?буфер( обмена)?|что я скопировал|прочитай что я скопировал)$/,
+    run: () => {
+      const txt = clipboard.readText().trim();
+      if (!txt) return { say: 'Буфер обмена пуст, сэр, или там картинка.' };
+      return { say: txt.length > 300 ? `${txt.slice(0, 300)}… и дальше ещё.` : txt };
+    },
+  },
+  {
+    name: 'clipboard-save',
+    re: /^(сохрани|запиши) (то что в буфере|буфер( обмена)?|скопированное|что я скопировал) в файл( .+)?$/,
+    run: async (t) => {
+      const txt = clipboard.readText();
+      if (!txt.trim()) return { say: 'В буфере нет текста, сэр.' };
+      const rest = t.replace(/^.*? в файл\s*/, '');
+      const { dir, name, where } = nameAndPlace(rest);
+      const d = new Date();
+      const full = await files.createFile(path.join(dir, name || `Из буфера ${pad(d.getHours())}-${pad(d.getMinutes())}`), txt, { open: true });
+      return { say: `Сохранил в ${path.basename(full)} ${placeWord(where)}.` };
+    },
+  },
+  {
+    name: 'clipboard-write',
+    re: /^(скопируй|скопировать) (текст |в буфер )?(.+)$/,
+    run: (t) => {
+      const txt = t.replace(/^(скопируй|скопировать) (текст |в буфер )?/, '');
+      if (txt.length < 2 || /^(файл|папку|это|выделенное)/.test(txt)) return null;
+      clipboard.writeText(txt);
+      return { say: 'Скопировал.' };
+    },
+  },
+  {
+    name: 'dictate',
+    re: /^(напечатай|введи|набери|впиши|вставь текст) (.+)$/,
+    run: async (t, ctx) => {
+      if (ctx.settings && !ctx.settings.get('allowPcControl')) return { say: 'Управление ПК выключено в настройках, сэр.' };
+      const txt = t.replace(/^(напечатай|введи|набери|впиши|вставь текст)\s+/, '');
+      await runHelper(['type', txt]);
+      return { say: '' };
+    },
   },
   {
     name: 'time',
@@ -170,12 +571,12 @@ const SKILLS = [
   },
   {
     name: 'mute',
-    re: /^(выключи|отключи|убери) звук|^без звука|^замьють/,
+    re: /^(выключи|отключи|убери|выруби|вырубай) звук|^без звука|^замьють|^(сделай )?беззвучн/,
     run: async () => { await volume('mute', 'on'); return { say: 'Звук выключен.' }; },
   },
   {
     name: 'unmute',
-    re: /^(включи|верни) звук/,
+    re: /^(включи|верни|вруби) звук/,
     run: async () => { await volume('mute', 'off'); return { say: 'Звук включён, сэр.' }; },
   },
   {
@@ -292,7 +693,8 @@ const SKILLS = [
 function clean(text) {
   return String(text).toLowerCase().replace(/ё/g, 'е')
     .replace(/^\s*(джарвис|jarvis)[\s,]*/i, '')
-    .replace(/[,!?.«»"“”:;]/g, ' ')
+    .replace(/[!?«»"“”;]/g, ' ')
+    .replace(/[.,:](?!\d)|(?<!\d)[.,:]/g, ' ') // keep "2.5", "13,8" and "18:30"
     .replace(/(^|\s)(пожалуйста|плиз|сэр)(?=\s|$)/g, ' ')
     .replace(/^\s*(а|ну|эй|слушай|скажи|подскажи)\s+/, '')
     .replace(/\s+/g, ' ')
@@ -302,18 +704,22 @@ function clean(text) {
 // Returns { say, panel? } if a local skill handled it, else null.
 async function handle(text, ctx) {
   const t = clean(text);
-  if (!t || t.length > 120) return null;
+  if (!t || t.length > 300) return null;
+  const td = wordsToDigits(t); // "в семь тридцать" -> "в 7 30" for the skills that need numbers
   for (const s of SKILLS) {
-    if (!s.re.test(t) || (s.not && s.not.test(t))) continue;
+    const x = s.digits ? td : t;
+    if (!s.re.test(x) || (s.not && s.not.test(x))) continue;
     try {
-      const r = await s.run(t, ctx);
+      const r = await s.run(x, ctx);
       if (r) return { ...r, skill: s.name };
     } catch (e) {
       console.error('skill', s.name, e);
+      // Our own errors are in Russian and worth saying ("Такого файла нет"); anything else goes to the brain.
+      if (/[а-яё]/i.test(e.message)) return { say: `Не получилось, сэр: ${e.message.replace(/\.$/, '')}.`, skill: s.name };
       return null;
     }
   }
   return null;
 }
 
-module.exports = { handle, battery, batteryPhrase, parseNumber, clean };
+module.exports = { handle, battery, batteryPhrase, parseNumber, clean, calc, wordsToDigits };

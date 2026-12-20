@@ -83,6 +83,12 @@
             <input type="checkbox" class="switch" data-key="speechDefect" />
           </div>
           <div class="row">
+            <div><label>Сколько ждать команду</label><small class="hint">Если «Джарвис» сработал случайно и ты молчишь, островок закроется через это время. Можно сказать «отмена» или «ничего».</small></div>
+            <div class="segmented" data-key="listenWait">
+              <button value="3">3 с</button><button value="4">4 с</button><button value="6">6 с</button><button value="9">9 с</button>
+            </div>
+          </div>
+          <div class="row">
             <div><label>Слово для вызова</label><small class="hint">По умолчанию «Джарвис». Понимает и неточное произношение: «Жарвис», «Джавис», «Дзярвис», картавое «Джагвис» и т.п.</small></div>
             <input type="text" data-key="wakeWord" class="short" />
           </div>

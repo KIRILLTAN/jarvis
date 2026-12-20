@@ -13,6 +13,7 @@ const DEFAULTS = {
   wakeEnabled: true,
   wakeWord: 'Джарвис',
   micDeviceId: 'default',
+  listenWait: 4, // seconds to wait for a command after «Джарвис» before closing
   speechDefect: false, // looser matching for lisp / burr / swallowed sounds
   speechFixes: [], // [{ heard, meant }] user corrections of what the recogniser hears
   voiceReplies: true,

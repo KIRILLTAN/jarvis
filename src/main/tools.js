@@ -165,6 +165,24 @@ const TOOL_DEFS = [
     },
   },
   {
+    name: 'files',
+    description: 'Work with files and folders on this PC. Paths may be absolute or human ("Рабочий стол/план.txt", "Документы/Учёба", "Загрузки/x.py"); relative paths go to the desktop. create never overwrites (adds " (2)"), trash moves to the Recycle Bin. Use it when the user asks to create, save, read, find, rename or delete files.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['create', 'append', 'read', 'list', 'find', 'mkdir', 'rename', 'move', 'trash', 'open', 'reveal'] },
+        path: { type: 'string', description: 'File or folder path' },
+        content: { type: 'string', description: 'Text for create / append' },
+        name: { type: 'string', description: 'New name for rename' },
+        to: { type: 'string', description: 'Destination folder for move' },
+        query: { type: 'string', description: 'Part of a file name for find' },
+        open: { type: 'boolean', description: 'Open the created file' },
+      },
+      required: ['action'],
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'set_timer',
     description: 'Start a timer; when it ends the island rings and says the message. Good for in-game cooldowns, cooking, breaks.',
     input_schema: {
@@ -347,6 +365,11 @@ class ToolRunner {
       return 'copied';
     }
     return clipboard.readText() || '(clipboard is empty)';
+  }
+
+  async t_files(input) {
+    this.ui.status('Работаю с файлами…', 'tool');
+    return require('./files').run(input);
   }
 
   async t_set_timer({ seconds, message }) {

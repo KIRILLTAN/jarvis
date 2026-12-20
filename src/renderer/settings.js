@@ -68,7 +68,7 @@
           b.classList.toggle('on', b.value === String(s[key]));
           b.onclick = () => {
             el.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b));
-            save({ [key]: b.value });
+            save({ [key]: /^\d+$/.test(b.value) ? Number(b.value) : b.value });
           };
         });
         return;
