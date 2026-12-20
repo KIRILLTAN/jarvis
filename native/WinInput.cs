@@ -191,12 +191,68 @@ static class WinInput
         return list;
     }
 
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+    [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr h);
+    [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint cmd);
+
     static void ForceForeground(IntPtr h)
     {
         if (IsIconic(h)) ShowWindow(h, 9);
         keybd_event(0x12, 0, 0, UIntPtr.Zero); // ALT tap lets SetForegroundWindow succeed
         keybd_event(0x12, 0, 2, UIntPtr.Zero);
+        // Flip TOPMOST on and off: puts the window above everything without pinning it there.
+        const uint NOMOVE_NOSIZE_SHOW = 0x0002 | 0x0001 | 0x0040;
+        SetWindowPos(h, new IntPtr(-1), 0, 0, 0, 0, NOMOVE_NOSIZE_SHOW);
+        SetWindowPos(h, new IntPtr(-2), 0, 0, 0, 0, NOMOVE_NOSIZE_SHOW);
+        BringWindowToTop(h);
         SetForegroundWindow(h);
+    }
+
+    static bool IsOurs(IntPtr h)
+    {
+        uint pid; GetWindowThreadProcessId(h, out pid);
+        if (pid == (uint)Process.GetCurrentProcess().Id) return true;
+        try
+        {
+            string n = Process.GetProcessById((int)pid).ProcessName.ToLowerInvariant();
+            return n == "jarvis" || n == "electron" || n == "textinputhost" || n == "shellexperiencehost" || n == "searchhost" || n == "startmenuexperiencehost";
+        }
+        catch { return true; }
+    }
+
+    // Waits for a window that was not there when we started (the app being launched) and raises it.
+    // If none appears (the app was already running), raises the existing window matching the query.
+    static int RaiseNew(int timeoutMs, string query)
+    {
+        HashSet<IntPtr> before = new HashSet<IntPtr>(VisibleWindows());
+        Console.WriteLine("ready");
+        Console.Out.Flush();
+        Stopwatch sw = Stopwatch.StartNew();
+        while (sw.ElapsedMilliseconds < timeoutMs)
+        {
+            Thread.Sleep(150);
+            foreach (IntPtr h in VisibleWindows())
+            {
+                if (before.Contains(h) || IsOurs(h) || GetWindow(h, 4) != IntPtr.Zero) continue; // skip owned popups
+                Thread.Sleep(250); // let it finish showing
+                ForceForeground(h);
+                Console.WriteLine(WinJson(h));
+                return 0;
+            }
+        }
+        if (!string.IsNullOrEmpty(query))
+        {
+            string[] alts = query.ToLowerInvariant().Split('|'); // "chrome|msedge|firefox"
+            foreach (IntPtr h in VisibleWindows()) // top of the Z-order first
+            {
+                if (IsOurs(h)) continue;
+                string j = WinJson(h).ToLowerInvariant();
+                foreach (string q in alts)
+                    if (q.Length > 0 && j.Contains(q)) { ForceForeground(h); Console.WriteLine(WinJson(h)); return 0; }
+            }
+        }
+        Console.WriteLine("none");
+        return 0;
     }
 
     static int Main(string[] args)
@@ -237,6 +293,8 @@ static class WinInput
                     foreach (IntPtr h in VisibleWindows()) items.Add(WinJson(h));
                     Console.WriteLine("[" + string.Join(",", items.ToArray()) + "]");
                     break;
+                case "raise":
+                    return RaiseNew(int.Parse(args[1]), args.Length > 2 ? string.Join(" ", args, 2, args.Length - 2) : "");
                 case "focus":
                     string q = string.Join(" ", args, 1, args.Length - 1).ToLowerInvariant();
                     foreach (IntPtr h in VisibleWindows())

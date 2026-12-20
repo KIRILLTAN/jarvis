@@ -7,6 +7,28 @@ const memory = require('./memory');
 
 const helperPath = () => path.join(app.getAppPath(), 'resources', 'bin', 'wininput.exe');
 
+// Runs launch() and then brings the window it opens to the front (apps started from a
+// background process otherwise open behind the current window). query: fallback match
+// for an app that was already running and opened no new window.
+function launchRaised(launch, query = '') {
+  return new Promise((resolve, reject) => {
+    let started = false;
+    let child;
+    const go = () => {
+      if (started) return;
+      started = true;
+      Promise.resolve().then(launch).then(resolve, reject);
+    };
+    try {
+      child = spawn(helperPath(), ['raise', '9000', ...(query ? [query] : [])], { windowsHide: true });
+      child.stdout.on('data', (d) => { if (/ready/.test(String(d))) go(); });
+      child.on('error', go);
+      child.on('exit', go);
+      setTimeout(go, 1500); // never hold the launch back for long
+    } catch { go(); }
+  });
+}
+
 function runHelper(args, timeout = 30000) {
   return new Promise((resolve, reject) => {
     execFile(helperPath(), args, { timeout, windowsHide: true, encoding: 'utf8' }, (err, stdout, stderr) => {
@@ -249,15 +271,17 @@ class ToolRunner {
       const best = await apps.find(target);
       if (best && best.score >= 60) { await apps.launch(best.app); return `opened app "${best.app.Name}"`; }
     }
-    if (/^[a-z][a-z0-9+.-]*:/i.test(target) && !/^[a-z]:\\/i.test(target)) {
-      await shell.openExternal(target);
-    } else {
-      const err = await shell.openPath(target);
-      if (err) {
-        const r = await runPowerShell(`Start-Process -FilePath ${JSON.stringify(target).replace(/^"|"$/g, "'")}`);
-        if (r.code !== 0) throw new Error(err + ' / ' + r.stderr);
+    await launchRaised(async () => {
+      if (/^[a-z][a-z0-9+.-]*:/i.test(target) && !/^[a-z]:\\/i.test(target)) {
+        await shell.openExternal(target);
+      } else {
+        const err = await shell.openPath(target);
+        if (err) {
+          const r = await runPowerShell(`Start-Process -FilePath ${JSON.stringify(target).replace(/^"|"$/g, "'")}`);
+          if (r.code !== 0) throw new Error(err + ' / ' + r.stderr);
+        }
       }
-    }
+    }, /^https?:/i.test(target) ? '"process":"chrome|"process":"msedge|"process":"firefox|"process":"browser|"process":"opera|"process":"brave|"process":"vivaldi' : path.basename(target).replace(/\.[a-z0-9]+$/i, ''));
     return `opened ${target}`;
   }
 
@@ -350,4 +374,4 @@ class ToolRunner {
   }
 }
 
-module.exports = { ToolRunner, runPowerShell, runHelper };
+module.exports = { ToolRunner, runPowerShell, runHelper, launchRaised };

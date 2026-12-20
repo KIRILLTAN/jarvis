@@ -5,7 +5,7 @@ const { spawn } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { runPowerShell } = require('./tools');
+const { runPowerShell, launchRaised } = require('./tools');
 
 const CACHE_MS = 5 * 60 * 1000;
 let cache = { at: 0, apps: [] };
@@ -103,9 +103,12 @@ async function find(query) {
 
 function launch(app) {
   const id = app.AppID;
-  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(id)) return shell.openExternal(id);
-  spawn('explorer.exe', [`shell:AppsFolder\\${id}`], { detached: true, stdio: 'ignore' }).unref();
-  return Promise.resolve();
+  // Fallback match for an already-running app: its first word ("Steam", "Discord", "Telegram").
+  const query = String(app.Name).split(/\s+/)[0];
+  return launchRaised(() => {
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(id)) return shell.openExternal(id);
+    spawn('explorer.exe', [`shell:AppsFolder\\${id}`], { detached: true, stdio: 'ignore' }).unref();
+  }, query);
 }
 
 // "открой стим", "запусти, пожалуйста, дискорд" -> launches it locally. Returns the app name, or null.
@@ -116,7 +119,7 @@ async function openFromCommand(text) {
   const m = s.match(OPEN_RE);
   if (!m) return null;
   const what = m[1].trim();
-  if (/\b(сайт|страниц|ссылк|видео|папк|файл|вкладк|http|www|\.ru|\.com)\b/i.test(what) || what.split(/\s+/).length > 4) return null;
+  if (/(^|\s)(сайт|страниц|ссылк|видео|папк|файл|вкладк|http|www)|\.(ru|com|net|org)(\s|$)/i.test(what) || what.split(/\s+/).length > 4) return null;
   const best = await find(what);
   if (!best || best.score < 66) return null;
   await launch(best.app);

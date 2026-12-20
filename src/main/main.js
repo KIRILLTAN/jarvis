@@ -9,6 +9,7 @@ const { Settings } = require('./settings');
 const { Agent } = require('./agent');
 const { WebAgent } = require('./webAgent');
 const apps = require('./apps');
+const sysinfo = require('./sysinfo');
 const { ToolRunner, runHelper } = require('./tools');
 const voiceModel = require('./voiceModel');
 const updater = require('./updater');
@@ -272,6 +273,16 @@ function setupIpc() {
       const name = await apps.openFromCommand(text);
       if (name) { send('agent:event', { type: 'done', text: `Открываю ${name}, сэр.`, source }); return; }
     } catch (e) { console.error('apps', e); }
+    // "сколько памяти занято": read it right here, no need to ask the brain how to check.
+    if (sysinfo.isQuestion(text)) {
+      try {
+        send('agent:event', { type: 'status', text: 'Смотрю загрузку ПК…', icon: 'tool' });
+        const { text: say, markdown } = sysinfo.describe(await sysinfo.read());
+        send('panel:show', { id: 'sysinfo', icon: '📊', title: 'Загрузка ПК', size: 'normal', markdown });
+        send('agent:event', { type: 'done', text: say, source });
+        return;
+      } catch (e) { console.error('sysinfo', e); }
+    }
     agent().ask(text, { source });
   });
   ipcMain.on('agent:cancel', () => agent().cancel());
