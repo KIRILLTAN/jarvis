@@ -1,0 +1,333 @@
+// Claude Island — main process.
+const {
+  app, BrowserWindow, Menu, Tray, globalShortcut, ipcMain, nativeImage, nativeTheme,
+  net, protocol, screen, session, shell, systemPreferences,
+} = require('electron');
+const path = require('path');
+const { pathToFileURL } = require('url');
+const { Settings } = require('./settings');
+const { Agent } = require('./agent');
+const { ToolRunner, runHelper } = require('./tools');
+const voiceModel = require('./voiceModel');
+const updater = require('./updater');
+const memory = require('./memory');
+
+app.setAppUserModelId('com.kirilltan.claudeisland');
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+  process.exit(0);
+}
+
+protocol.registerSchemesAsPrivileged([
+  { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
+]);
+
+const ROOT = app.getAppPath();
+const ICON = path.join(ROOT, 'resources', 'icon.png');
+const ISLAND_W = 780;
+
+let settings;
+let island;
+let settingsWin;
+let tray;
+let agent;
+let tools;
+let pendingConfirms = new Map();
+let confirmSeq = 0;
+
+function targetDisplay() {
+  const id = settings.get('displayId');
+  return screen.getAllDisplays().find((d) => d.id === id) || screen.getPrimaryDisplay();
+}
+
+function islandBounds() {
+  const d = targetDisplay();
+  const height = Math.min(980, d.workArea.height);
+  return { x: Math.round(d.bounds.x + (d.bounds.width - ISLAND_W) / 2), y: d.bounds.y, width: ISLAND_W, height };
+}
+
+function themePayload() {
+  let accent = '0a84ff';
+  try { accent = systemPreferences.getAccentColor().slice(0, 6); } catch { /* not on all systems */ }
+  return {
+    dark: nativeTheme.shouldUseDarkColors,
+    accent: '#' + accent,
+    style: settings.get('islandStyle'),
+    useAccent: settings.get('useAccent'),
+  };
+}
+
+function send(channel, payload) {
+  if (island && !island.isDestroyed()) island.webContents.send(channel, payload);
+}
+
+function createIsland() {
+  island = new BrowserWindow({
+    ...islandBounds(),
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    hasShadow: false,
+    focusable: false,
+    alwaysOnTop: true,
+    show: false,
+    title: 'Claude Island',
+    icon: ICON,
+    webPreferences: {
+      preload: path.join(__dirname, '..', 'preload', 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      backgroundThrottling: false,
+      autoplayPolicy: 'no-user-gesture-required',
+    },
+  });
+  island.setAlwaysOnTop(true, 'screen-saver');
+  island.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  island.setIgnoreMouseEvents(true, { forward: true });
+  island.loadURL('app://bundle/src/renderer/island.html');
+  island.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:/i.test(url)) shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  island.once('ready-to-show', () => island.showInactive());
+  // Some fullscreen apps push us down the z-order; reassert periodically.
+  setInterval(() => {
+    if (island && !island.isDestroyed()) island.setAlwaysOnTop(true, 'screen-saver');
+  }, 5000);
+}
+
+function openSettings(section) {
+  if (settingsWin && !settingsWin.isDestroyed()) {
+    settingsWin.show();
+    settingsWin.focus();
+    if (section) settingsWin.webContents.send('settings:section', section);
+    return;
+  }
+  settingsWin = new BrowserWindow({
+    width: 880,
+    height: 680,
+    minWidth: 720,
+    minHeight: 520,
+    title: 'Claude Island — Настройки',
+    icon: ICON,
+    show: false,
+    autoHideMenuBar: true,
+    backgroundMaterial: 'mica',
+    backgroundColor: '#00000000',
+    titleBarStyle: 'hidden',
+    titleBarOverlay: { color: '#00000000', symbolColor: nativeTheme.shouldUseDarkColors ? '#ffffff' : '#000000', height: 40 },
+    webPreferences: {
+      preload: path.join(__dirname, '..', 'preload', 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+  settingsWin.loadURL('app://bundle/src/renderer/settings.html' + (section ? `#${section}` : ''));
+  settingsWin.once('ready-to-show', () => settingsWin.show());
+  settingsWin.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:/i.test(url)) shell.openExternal(url);
+    return { action: 'deny' };
+  });
+}
+
+function registerHotkey() {
+  globalShortcut.unregisterAll();
+  const key = settings.get('hotkey');
+  if (!key) return;
+  try {
+    globalShortcut.register(key, () => send('island:command', { type: 'toggle-input' }));
+  } catch { /* invalid accelerator */ }
+}
+
+function createTray() {
+  const img = nativeImage.createFromPath(ICON).resize({ width: 16, height: 16 });
+  tray = new Tray(img);
+  tray.setToolTip('Claude Island');
+  const menu = Menu.buildFromTemplate([
+    { label: 'Спросить Claude…', click: () => send('island:command', { type: 'open-input' }) },
+    { label: 'Новый диалог', click: () => agent.reset() },
+    { label: 'Закрыть все панели', click: () => send('panel:close', { id: null }) },
+    { type: 'separator' },
+    { label: 'Настройки', click: () => openSettings() },
+    { label: 'Проверить обновления', click: () => checkUpdates(true) },
+    { type: 'separator' },
+    { label: 'Выход', click: () => app.quit() },
+  ]);
+  tray.setContextMenu(menu);
+  tray.on('click', () => send('island:command', { type: 'toggle-input' }));
+}
+
+async function checkUpdates(manual) {
+  try {
+    const info = await updater.check();
+    if (info.available) send('island:notify', { kind: 'update', text: `Доступна версия ${info.latest}`, latest: info.latest });
+    else if (manual) send('island:notify', { kind: 'info', text: `У тебя последняя версия ${info.current}` });
+    return info;
+  } catch (e) {
+    if (manual) send('island:notify', { kind: 'error', text: 'Не удалось проверить обновления' });
+    return { error: e.message };
+  }
+}
+
+function setupAgent() {
+  tools = new ToolRunner({
+    settings,
+    ui: {
+      status: (text, icon) => send('agent:event', { type: 'status', text, icon }),
+      showPanel: (panel) => send('panel:show', panel),
+      closePanel: (id) => send('panel:close', { id: id || null }),
+      getDisplay: () => targetDisplay(),
+      setHidden: async (hidden) => {
+        if (!island) return;
+        island.setOpacity(hidden ? 0 : 1);
+        await new Promise((r) => setTimeout(r, hidden ? 160 : 10));
+      },
+      confirm: ({ title, detail }) => new Promise((resolve) => {
+        const id = ++confirmSeq;
+        pendingConfirms.set(id, resolve);
+        send('agent:event', { type: 'confirm', id, title, detail });
+      }),
+      timer: (seconds, message) => {
+        send('island:notify', { kind: 'timer-set', text: `Таймер: ${formatDuration(seconds)}`, seconds });
+        setTimeout(() => send('island:notify', { kind: 'timer', text: message, speak: true }), seconds * 1000);
+      },
+    },
+  });
+  agent = new Agent({
+    settings,
+    tools,
+    getContext: async () => {
+      try {
+        const w = JSON.parse(await runHelper(['active'], 3000));
+        return { activeWindow: `${w.title} (${w.process}.exe)` };
+      } catch {
+        return {};
+      }
+    },
+  });
+  for (const ev of ['status', 'delta', 'done', 'error', 'cancelled', 'new-step', 'reset']) {
+    agent.on(ev, (data) => send('agent:event', { type: ev, ...(typeof data === 'string' ? { text: data } : data || {}) }));
+  }
+}
+
+function formatDuration(s) {
+  const m = Math.floor(s / 60);
+  const sec = s % 60;
+  if (m >= 60) return `${Math.floor(m / 60)} ч ${m % 60} мин`;
+  if (m) return sec ? `${m} мин ${sec} с` : `${m} мин`;
+  return `${sec} с`;
+}
+
+function setupIpc() {
+  ipcMain.on('island:interactive', (_e, on) => {
+    if (island) island.setIgnoreMouseEvents(!on, { forward: true });
+  });
+  ipcMain.on('island:focus', (_e, on) => {
+    if (!island) return;
+    island.setFocusable(on);
+    if (on) { island.focus(); island.webContents.focus(); } else island.blur();
+  });
+  ipcMain.on('agent:ask', (_e, { text, source }) => agent.ask(text, { source }));
+  ipcMain.on('agent:cancel', () => agent.cancel());
+  ipcMain.on('agent:reset', () => agent.reset());
+  ipcMain.on('confirm:reply', (_e, { id, ok }) => {
+    const r = pendingConfirms.get(id);
+    if (r) { pendingConfirms.delete(id); r(!!ok); }
+  });
+  ipcMain.handle('settings:get', () => settings.publicView());
+  ipcMain.handle('settings:set', (_e, patch) => { settings.update(patch); return settings.publicView(); });
+  ipcMain.on('settings:open', (_e, section) => openSettings(section));
+  ipcMain.handle('theme:get', () => themePayload());
+  ipcMain.handle('voice:model', async (e, lang) => {
+    const file = await voiceModel.ensure(lang, (p) => {
+      for (const w of BrowserWindow.getAllWindows()) w.webContents.send('voice:model-progress', { lang, progress: p });
+    });
+    return `app://models/${encodeURIComponent(path.basename(file))}`;
+  });
+  ipcMain.handle('voice:model-ready', (_e, lang) => voiceModel.isReady(lang));
+  ipcMain.handle('memory:list', () => memory.list());
+  ipcMain.handle('memory:remove', (_e, i) => { memory.remove(i); return memory.list(); });
+  ipcMain.handle('memory:clear', () => { memory.clear(); return []; });
+  ipcMain.handle('update:check', () => checkUpdates(false));
+  ipcMain.handle('update:install', () => updater.install());
+  ipcMain.handle('app:info', () => ({
+    version: app.getVersion(),
+    canSelfUpdate: updater.canSelfUpdate(),
+    repo: updater.REPO,
+    displays: screen.getAllDisplays().map((d, i) => ({ id: d.id, label: `Экран ${i + 1} — ${d.size.width}×${d.size.height}${d.id === screen.getPrimaryDisplay().id ? ' (основной)' : ''}` })),
+  }));
+  ipcMain.on('app:quit', () => app.quit());
+  ipcMain.handle('test:key', async (_e, key) => {
+    const Anthropic = require('@anthropic-ai/sdk');
+    try {
+      const client = key ? new Anthropic({ apiKey: key }) : agent.client();
+      await client.models.list({ limit: 1 });
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err.status === 401 ? 'Ключ не принят (401)' : err.message };
+    }
+  });
+}
+
+function setupProtocol() {
+  protocol.handle('app', (req) => {
+    const url = new URL(req.url);
+    const rel = decodeURIComponent(url.pathname).replace(/^\/+/, '');
+    let base;
+    if (url.host === 'bundle') base = ROOT;
+    else if (url.host === 'models') base = path.join(app.getPath('userData'), 'models');
+    else return new Response('not found', { status: 404 });
+    const file = path.normalize(path.join(base, rel));
+    if (!file.startsWith(path.normalize(base))) return new Response('forbidden', { status: 403 });
+    return net.fetch(pathToFileURL(file).toString());
+  });
+}
+
+function applySideEffects() {
+  registerHotkey();
+  if (app.isPackaged) app.setLoginItemSettings({ openAtLogin: !!settings.get('autostart') });
+  if (island) island.setBounds(islandBounds());
+  send('theme', themePayload());
+}
+
+app.whenReady().then(() => {
+  settings = new Settings();
+  setupProtocol();
+  session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => {
+    cb(['media', 'audioCapture', 'microphone', 'clipboard-read', 'clipboard-sanitized-write'].includes(permission));
+  });
+  session.defaultSession.setPermissionCheckHandler(() => true);
+  setupAgent();
+  setupIpc();
+  createIsland();
+  createTray();
+  applySideEffects();
+
+  settings.on('changed', (view) => {
+    applySideEffects();
+    for (const w of BrowserWindow.getAllWindows()) w.webContents.send('settings:changed', view);
+  });
+  nativeTheme.on('updated', () => {
+    send('theme', themePayload());
+    if (settingsWin && !settingsWin.isDestroyed()) {
+      try { settingsWin.setTitleBarOverlay({ symbolColor: nativeTheme.shouldUseDarkColors ? '#ffffff' : '#000000' }); } catch { /* ignore */ }
+    }
+  });
+  systemPreferences.on?.('accent-color-changed', () => send('theme', themePayload()));
+  screen.on('display-metrics-changed', () => island && island.setBounds(islandBounds()));
+  screen.on('display-added', () => island && island.setBounds(islandBounds()));
+  screen.on('display-removed', () => island && island.setBounds(islandBounds()));
+
+  if (!settings.getApiKey()) setTimeout(() => openSettings('account'), 1200);
+  if (settings.get('checkUpdates')) setTimeout(() => checkUpdates(false), 8000);
+});
+
+app.on('second-instance', () => send('island:command', { type: 'open-input' }));
+app.on('will-quit', () => globalShortcut.unregisterAll());
+app.on('window-all-closed', (e) => e.preventDefault());

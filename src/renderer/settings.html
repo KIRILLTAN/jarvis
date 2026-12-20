@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self' app:; script-src 'self' app:; style-src 'self' app: 'unsafe-inline'; img-src * data:; media-src * blob:;" />
+  <title>Claude Island — Настройки</title>
+  <link rel="stylesheet" href="settings.css" />
+</head>
+<body>
+  <div class="titlebar"><img src="app://bundle/resources/icon.png" alt="" /> Claude Island</div>
+  <div class="layout">
+    <nav class="sidebar">
+      <a data-section="account" class="active"><span>🔑</span>Аккаунт и модель</a>
+      <a data-section="voice"><span>🎙️</span>Голос и микрофон</a>
+      <a data-section="look"><span>🎨</span>Внешний вид</a>
+      <a data-section="control"><span>🕹️</span>Управление ПК</a>
+      <a data-section="memory"><span>🧠</span>Память</a>
+      <a data-section="about"><span>ℹ️</span>О программе</a>
+    </nav>
+
+    <main>
+      <!-- ACCOUNT -->
+      <section id="account" class="page active">
+        <h1>Аккаунт и модель</h1>
+        <div class="card">
+          <div class="row col">
+            <label>API-ключ Claude</label>
+            <div class="inline">
+              <input id="apiKey" type="password" placeholder="sk-ant-…" autocomplete="off" spellcheck="false" />
+              <button id="saveKey" class="btn primary">Сохранить</button>
+              <button id="testKey" class="btn">Проверить</button>
+            </div>
+            <small id="keyState" class="hint"></small>
+            <small class="hint">Ключ создаётся в <a href="https://console.anthropic.com/settings/keys" target="_blank">Claude Console</a>. Он хранится зашифрованным (Windows DPAPI) только на этом ПК.</small>
+          </div>
+        </div>
+        <div class="card">
+          <div class="row">
+            <div><label>Модель</label><small class="hint">Opus 5.5 — самая умная, Haiku 5.5 — самая быстрая и дешёвая.</small></div>
+            <select data-key="model">
+              <option value="claude-opus-5-5">Claude Opus 5.5 (рекомендуется)</option>
+              <option value="claude-sonnet-5-5">Claude Sonnet 5.5</option>
+              <option value="claude-haiku-5-5">Claude Haiku 5.5</option>
+              <option value="claude-fable-5-2">Claude Fable 5.2 (максимум, дорого)</option>
+            </select>
+          </div>
+          <div class="row">
+            <div><label>Глубина размышлений</label><small class="hint">Выше — умнее, но дольше и дороже.</small></div>
+            <select data-key="effort">
+              <option value="low">Быстро</option>
+              <option value="medium">Сбалансированно</option>
+              <option value="high">Глубоко</option>
+              <option value="xhigh">Очень глубоко</option>
+            </select>
+          </div>
+        </div>
+      </section>
+
+      <!-- VOICE -->
+      <section id="voice" class="page">
+        <h1>Голос и микрофон</h1>
+        <div class="card">
+          <div class="row">
+            <div><label>Отклик на имя</label><small class="hint">Скажи «Claude, …» — и островок начнёт слушать. Распознавание работает офлайн на ПК.</small></div>
+            <input type="checkbox" class="switch" data-key="wakeEnabled" />
+          </div>
+          <div class="row">
+            <div><label>Слово для вызова</label><small class="hint">По умолчанию «Claude» (понимает «Клод», «Клауд»).</small></div>
+            <input type="text" data-key="wakeWord" class="short" />
+          </div>
+          <div class="row">
+            <div><label>Язык распознавания</label></div>
+            <select data-key="language">
+              <option value="ru">Русский</option>
+              <option value="en">English</option>
+            </select>
+          </div>
+        </div>
+        <div class="card">
+          <div class="row">
+            <div><label>Микрофон</label><small class="hint">Говори — полоска должна двигаться.</small></div>
+            <select id="mic" data-key="micDeviceId"></select>
+          </div>
+          <div class="meter"><i id="meter"></i></div>
+        </div>
+        <div class="card">
+          <div class="row">
+            <div><label>Озвучивать ответы</label><small class="hint">Когда спрашиваешь голосом, Claude отвечает голосом.</small></div>
+            <input type="checkbox" class="switch" data-key="voiceReplies" />
+          </div>
+          <div class="row">
+            <div><label>Голос</label></div>
+            <select id="ttsVoice" data-key="ttsVoice"></select>
+          </div>
+          <div class="row">
+            <div><label>Скорость речи</label></div>
+            <div class="inline"><input type="range" min="0.7" max="1.6" step="0.05" data-key="ttsRate" /><button id="testVoice" class="btn">Прослушать</button></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- LOOK -->
+      <section id="look" class="page">
+        <h1>Внешний вид</h1>
+        <div class="card">
+          <div class="row">
+            <div><label>Цвет островка</label><small class="hint">«Как в системе» следует за светлой/тёмной темой Windows.</small></div>
+            <div class="segmented" data-key="islandStyle">
+              <button value="auto">Как в системе</button><button value="dark">Тёмный</button><button value="light">Светлый</button>
+            </div>
+          </div>
+          <div class="row">
+            <div><label>Цвет акцента Windows</label><small class="hint">Иначе — фирменный синий.</small></div>
+            <input type="checkbox" class="switch" data-key="useAccent" />
+          </div>
+          <div class="row">
+            <div><label>Звуки</label></div>
+            <input type="checkbox" class="switch" data-key="sounds" />
+          </div>
+          <div class="row">
+            <div><label>Экран</label></div>
+            <select id="display" data-key="displayId"></select>
+          </div>
+        </div>
+      </section>
+
+      <!-- CONTROL -->
+      <section id="control" class="page">
+        <h1>Управление ПК</h1>
+        <div class="card">
+          <div class="row">
+            <div><label>Разрешить управлять ПК и играми</label><small class="hint">Клавиатура, мышь, команды PowerShell, окна.</small></div>
+            <input type="checkbox" class="switch" data-key="allowPcControl" />
+          </div>
+          <div class="row">
+            <div><label>Спрашивать перед командами</label><small class="hint">Перед каждой командой PowerShell островок покажет её и спросит.</small></div>
+            <input type="checkbox" class="switch" data-key="confirmCommands" />
+          </div>
+          <div class="row">
+            <div><label>Горячая клавиша</label><small class="hint">Открыть ввод текста. Формат: Control+Shift+Space</small></div>
+            <input type="text" data-key="hotkey" class="short" />
+          </div>
+        </div>
+        <p class="note">В играх в режиме «Полный экран (эксклюзивный)» Windows не показывает поверх окна ничего. Ставь «Оконный без рамки» — тогда островок и панели видны прямо в игре. Claude не использует читы и не трогает память игр.</p>
+      </section>
+
+      <!-- MEMORY -->
+      <section id="memory" class="page">
+        <h1>Память</h1>
+        <p class="note">Что Claude запомнил о тебе. Используется во всех диалогах.</p>
+        <div class="card" id="memoryList"></div>
+        <button id="memoryClear" class="btn danger">Очистить всю память</button>
+      </section>
+
+      <!-- ABOUT -->
+      <section id="about" class="page">
+        <h1>О программе</h1>
+        <div class="card">
+          <div class="row"><div><label>Версия</label><small class="hint" id="version"></small></div><button id="checkUpdate" class="btn">Проверить обновления</button></div>
+          <div class="row"><div><label>Проверять обновления при запуске</label></div><input type="checkbox" class="switch" data-key="checkUpdates" /></div>
+          <div class="row"><div><label>Запускать вместе с Windows</label></div><input type="checkbox" class="switch" data-key="autostart" /></div>
+          <div class="row"><div><label>Исходный код</label><small class="hint" id="repo"></small></div><button id="openRepo" class="btn">GitHub</button></div>
+        </div>
+        <button id="quit" class="btn danger">Выйти из Claude Island</button>
+      </section>
+    </main>
+  </div>
+  <script src="settings.js"></script>
+</body>
+</html>

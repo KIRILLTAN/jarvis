@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="ru" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self' app:; script-src 'self' app: 'wasm-unsafe-eval' blob:; worker-src 'self' app: blob:; style-src 'self' app: 'unsafe-inline'; img-src * data: blob:; connect-src 'self' app: blob: data:; media-src * blob:;" />
+  <title>Claude Island</title>
+  <link rel="stylesheet" href="island.css" />
+</head>
+<body>
+  <div id="stage">
+    <div id="island" class="state-idle" data-view="idle">
+      <div class="island-glow"></div>
+      <div class="views">
+        <!-- idle -->
+        <section class="view" data-name="idle">
+          <span class="dot mic-dot" title="Микрофон слушает «Claude»"></span>
+          <span class="idle-spacer"></span>
+          <span class="idle-badge"></span>
+        </section>
+
+        <!-- listening -->
+        <section class="view" data-name="listening">
+          <div class="orb small"><i></i></div>
+          <div class="transcript"><span class="hint">Слушаю…</span><span class="text"></span></div>
+          <div class="wave"><b></b><b></b><b></b><b></b><b></b><b></b><b></b></div>
+        </section>
+
+        <!-- thinking -->
+        <section class="view" data-name="thinking">
+          <div class="orb small spin"><i></i></div>
+          <div class="status-wrap">
+            <div class="question"></div>
+            <div class="status shimmer">Думаю…</div>
+          </div>
+          <button class="icon-btn stop" title="Остановить">
+            <svg viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2.5"/></svg>
+          </button>
+        </section>
+
+        <!-- answer -->
+        <section class="view" data-name="answer">
+          <div class="answer-head">
+            <div class="orb tiny"><i></i></div>
+            <span class="answer-title">Claude</span>
+            <span class="flex"></span>
+            <button class="icon-btn speak" title="Озвучить / остановить">
+              <svg viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path class="w1" d="M16 8.5a4.5 4.5 0 0 1 0 7" fill="none"/></svg>
+            </button>
+            <button class="icon-btn reply" title="Ответить">
+              <svg viewBox="0 0 24 24"><path d="M10 9V5l-7 7 7 7v-4.1c5 0 8.5 1.6 11 5.1-1-5-4-10-11-11z"/></svg>
+            </button>
+            <button class="icon-btn close" title="Скрыть">
+              <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" fill="none"/></svg>
+            </button>
+          </div>
+          <div class="answer-text"></div>
+        </section>
+
+        <!-- input -->
+        <section class="view" data-name="input">
+          <div class="orb tiny"><i></i></div>
+          <input id="prompt" type="text" placeholder="Спроси Claude…" autocomplete="off" spellcheck="false" />
+          <button class="icon-btn mic" title="Сказать голосом">
+            <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21" fill="none"/></svg>
+          </button>
+          <button class="icon-btn settings" title="Настройки">
+            <svg viewBox="0 0 24 24"><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7z" fill="none"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" fill="none"/></svg>
+          </button>
+          <button class="icon-btn send" title="Отправить">
+            <svg viewBox="0 0 24 24"><path d="M12 19V5M5.5 11.5L12 5l6.5 6.5" fill="none"/></svg>
+          </button>
+        </section>
+
+        <!-- confirm -->
+        <section class="view" data-name="confirm">
+          <div class="confirm-head">
+            <div class="confirm-icon">
+              <svg viewBox="0 0 24 24"><path d="M4 17l6-6-6-6M12 19h8" fill="none"/></svg>
+            </div>
+            <div class="confirm-title"></div>
+          </div>
+          <pre class="confirm-detail"></pre>
+          <div class="confirm-actions">
+            <button class="pill-btn deny">Отмена</button>
+            <button class="pill-btn allow">Разрешить</button>
+          </div>
+        </section>
+
+        <!-- notify -->
+        <section class="view" data-name="notify">
+          <div class="notify-icon"></div>
+          <div class="notify-text"></div>
+          <button class="pill-btn notify-action hidden"></button>
+        </section>
+      </div>
+    </div>
+    <div id="panels"></div>
+  </div>
+
+  <script src="app://bundle/node_modules/marked/lib/marked.umd.js"></script>
+  <script src="app://bundle/node_modules/vosk-browser/dist/vosk.js"></script>
+  <script src="spring.js"></script>
+  <script src="sounds.js"></script>
+  <script src="voice.js"></script>
+  <script src="panels.js"></script>
+  <script src="island.js"></script>
+</body>
+</html>

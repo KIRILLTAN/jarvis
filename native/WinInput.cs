@@ -1,0 +1,262 @@
+// Claude Island native helper: keyboard / mouse / window control for Windows.
+// Compiled with the .NET Framework csc.exe (C# 5), no dependencies.
+// Usage:
+//   wininput key <combo> [holdMs]        e.g. key ctrl+shift+esc | key w 1500
+//   wininput seq <combo> <combo> ...     press several combos one after another
+//   wininput type <text>                 type unicode text
+//   wininput click <x> <y> [left|right|middle] [double]   physical pixels
+//   wininput move <x> <y>
+//   wininput scroll <clicks>             positive = up
+//   wininput active                      JSON of the foreground window
+//   wininput windows                     JSON list of visible windows
+//   wininput focus <title-or-process substring>
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+
+static class WinInput
+{
+    [StructLayout(LayoutKind.Sequential)]
+    struct MOUSEINPUT { public int dx; public int dy; public uint mouseData; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct KEYBDINPUT { public ushort wVk; public ushort wScan; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct HARDWAREINPUT { public uint uMsg; public ushort wParamL; public ushort wParamH; }
+    [StructLayout(LayoutKind.Explicit)]
+    struct InputUnion
+    {
+        [FieldOffset(0)] public MOUSEINPUT mi;
+        [FieldOffset(0)] public KEYBDINPUT ki;
+        [FieldOffset(0)] public HARDWAREINPUT hi;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct INPUT { public uint type; public InputUnion U; }
+
+    const uint INPUT_MOUSE = 0, INPUT_KEYBOARD = 1;
+    const uint KEYEVENTF_EXTENDEDKEY = 0x1, KEYEVENTF_KEYUP = 0x2, KEYEVENTF_UNICODE = 0x4, KEYEVENTF_SCANCODE = 0x8;
+    const uint MOUSEEVENTF_LEFTDOWN = 0x2, MOUSEEVENTF_LEFTUP = 0x4, MOUSEEVENTF_RIGHTDOWN = 0x8, MOUSEEVENTF_RIGHTUP = 0x10,
+               MOUSEEVENTF_MIDDLEDOWN = 0x20, MOUSEEVENTF_MIDDLEUP = 0x40, MOUSEEVENTF_WHEEL = 0x800;
+
+    [DllImport("user32.dll", SetLastError = true)] static extern uint SendInput(uint n, INPUT[] inputs, int size);
+    [DllImport("user32.dll")] static extern uint MapVirtualKey(uint code, uint mapType);
+    [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int cmd);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder sb, int max);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    delegate bool EnumProc(IntPtr h, IntPtr l);
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc cb, IntPtr l);
+    [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+
+    static readonly Dictionary<string, ushort> Keys = new Dictionary<string, ushort>(StringComparer.OrdinalIgnoreCase)
+    {
+        {"ctrl",0x11},{"control",0x11},{"shift",0x10},{"alt",0x12},{"win",0x5B},{"lwin",0x5B},
+        {"enter",0x0D},{"return",0x0D},{"esc",0x1B},{"escape",0x1B},{"tab",0x09},{"space",0x20},
+        {"backspace",0x08},{"delete",0x2E},{"del",0x2E},{"insert",0x2D},{"home",0x24},{"end",0x23},
+        {"pageup",0x21},{"pagedown",0x22},{"up",0x26},{"down",0x28},{"left",0x25},{"right",0x27},
+        {"capslock",0x14},{"printscreen",0x2C},{"pause",0x13},{"menu",0x5D},
+        {"volumeup",0xAF},{"volumedown",0xAE},{"volumemute",0xAD},{"mute",0xAD},
+        {"playpause",0xB3},{"nexttrack",0xB0},{"prevtrack",0xB1},{"stop",0xB2},
+        {"f1",0x70},{"f2",0x71},{"f3",0x72},{"f4",0x73},{"f5",0x74},{"f6",0x75},{"f7",0x76},{"f8",0x77},
+        {"f9",0x78},{"f10",0x79},{"f11",0x7A},{"f12",0x7B},
+        {"num0",0x60},{"num1",0x61},{"num2",0x62},{"num3",0x63},{"num4",0x64},{"num5",0x65},{"num6",0x66},
+        {"num7",0x67},{"num8",0x68},{"num9",0x69},
+        {"-",0xBD},{"=",0xBB},{"[",0xDB},{"]",0xDD},{";",0xBA},{"'",0xDE},{",",0xBC},{".",0xBE},{"/",0xBF},
+        {"\\",0xDC},{"`",0xC0},{"tilde",0xC0},{"minus",0xBD},{"plus",0xBB}
+    };
+    static readonly HashSet<ushort> Extended = new HashSet<ushort> { 0x2D,0x2E,0x24,0x23,0x21,0x22,0x26,0x28,0x25,0x27,0x5B,0x5D,0x2C };
+    static readonly HashSet<ushort> MediaKeys = new HashSet<ushort> { 0xAF,0xAE,0xAD,0xB3,0xB0,0xB1,0xB2 };
+
+    static ushort Vk(string name)
+    {
+        ushort vk;
+        if (Keys.TryGetValue(name, out vk)) return vk;
+        if (name.Length == 1)
+        {
+            char c = char.ToUpperInvariant(name[0]);
+            if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) return (ushort)c;
+        }
+        throw new ArgumentException("Unknown key: " + name);
+    }
+
+    static INPUT KeyInput(ushort vk, bool up)
+    {
+        INPUT i = new INPUT();
+        i.type = INPUT_KEYBOARD;
+        if (MediaKeys.Contains(vk))
+        {
+            i.U.ki.wVk = vk;
+            i.U.ki.dwFlags = up ? KEYEVENTF_KEYUP : 0;
+            return i;
+        }
+        // Scan codes work in DirectInput / raw-input games where virtual keys are ignored.
+        ushort scan = (ushort)MapVirtualKey(vk, 0);
+        uint flags = KEYEVENTF_SCANCODE;
+        if (Extended.Contains(vk)) flags |= KEYEVENTF_EXTENDEDKEY;
+        if (up) flags |= KEYEVENTF_KEYUP;
+        i.U.ki.wScan = scan;
+        i.U.ki.dwFlags = flags;
+        return i;
+    }
+
+    static void Send(params INPUT[] inputs)
+    {
+        SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT)));
+    }
+
+    static void PressCombo(string combo, int holdMs)
+    {
+        string[] parts = combo.Split('+');
+        List<ushort> vks = new List<ushort>();
+        foreach (string p in parts)
+        {
+            string k = p.Trim();
+            if (k.Length == 0) k = "+";
+            vks.Add(k == "+" ? (ushort)0xBB : Vk(k));
+        }
+        foreach (ushort vk in vks) { Send(KeyInput(vk, false)); Thread.Sleep(15); }
+        Thread.Sleep(Math.Max(30, holdMs));
+        for (int j = vks.Count - 1; j >= 0; j--) { Send(KeyInput(vks[j], true)); Thread.Sleep(15); }
+    }
+
+    static void TypeText(string text)
+    {
+        foreach (char ch in text)
+        {
+            if (ch == '\n') { PressCombo("enter", 20); continue; }
+            INPUT d = new INPUT(); d.type = INPUT_KEYBOARD; d.U.ki.wScan = ch; d.U.ki.dwFlags = KEYEVENTF_UNICODE;
+            INPUT u = new INPUT(); u.type = INPUT_KEYBOARD; u.U.ki.wScan = ch; u.U.ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
+            Send(d, u);
+            Thread.Sleep(8);
+        }
+    }
+
+    static void Mouse(uint flags, uint data)
+    {
+        INPUT i = new INPUT(); i.type = INPUT_MOUSE; i.U.mi.dwFlags = flags; i.U.mi.mouseData = data;
+        Send(i);
+    }
+
+    static void Click(int x, int y, string button, bool dbl)
+    {
+        SetCursorPos(x, y);
+        Thread.Sleep(40);
+        uint down = MOUSEEVENTF_LEFTDOWN, up = MOUSEEVENTF_LEFTUP;
+        if (button == "right") { down = MOUSEEVENTF_RIGHTDOWN; up = MOUSEEVENTF_RIGHTUP; }
+        else if (button == "middle") { down = MOUSEEVENTF_MIDDLEDOWN; up = MOUSEEVENTF_MIDDLEUP; }
+        int times = dbl ? 2 : 1;
+        for (int t = 0; t < times; t++) { Mouse(down, 0); Thread.Sleep(40); Mouse(up, 0); Thread.Sleep(60); }
+    }
+
+    static string Esc(string s)
+    {
+        if (s == null) return "";
+        StringBuilder sb = new StringBuilder();
+        foreach (char c in s)
+        {
+            if (c == '"' || c == '\\') { sb.Append('\\'); sb.Append(c); }
+            else if (c < 32) sb.Append(' ');
+            else sb.Append(c);
+        }
+        return sb.ToString();
+    }
+
+    static string WinJson(IntPtr h)
+    {
+        StringBuilder sb = new StringBuilder(512);
+        GetWindowText(h, sb, 512);
+        uint pid; GetWindowThreadProcessId(h, out pid);
+        string proc = "";
+        try { proc = Process.GetProcessById((int)pid).ProcessName; } catch { }
+        return "{\"title\":\"" + Esc(sb.ToString()) + "\",\"process\":\"" + Esc(proc) + "\",\"pid\":" + pid + "}";
+    }
+
+    static List<IntPtr> VisibleWindows()
+    {
+        List<IntPtr> list = new List<IntPtr>();
+        EnumWindows(delegate (IntPtr h, IntPtr l)
+        {
+            if (!IsWindowVisible(h)) return true;
+            StringBuilder sb = new StringBuilder(256);
+            if (GetWindowText(h, sb, 256) > 0) list.Add(h);
+            return true;
+        }, IntPtr.Zero);
+        return list;
+    }
+
+    static void ForceForeground(IntPtr h)
+    {
+        if (IsIconic(h)) ShowWindow(h, 9);
+        keybd_event(0x12, 0, 0, UIntPtr.Zero); // ALT tap lets SetForegroundWindow succeed
+        keybd_event(0x12, 0, 2, UIntPtr.Zero);
+        SetForegroundWindow(h);
+    }
+
+    static int Main(string[] args)
+    {
+        Console.OutputEncoding = Encoding.UTF8;
+        SetProcessDPIAware();
+        try
+        {
+            if (args.Length == 0) { Console.Error.WriteLine("no command"); return 2; }
+            string cmd = args[0].ToLowerInvariant();
+            switch (cmd)
+            {
+                case "key":
+                    PressCombo(args[1], args.Length > 2 ? int.Parse(args[2]) : 40);
+                    break;
+                case "seq":
+                    for (int i = 1; i < args.Length; i++) { PressCombo(args[i], 40); Thread.Sleep(60); }
+                    break;
+                case "type":
+                    TypeText(string.Join(" ", args, 1, args.Length - 1));
+                    break;
+                case "click":
+                    Click(int.Parse(args[1]), int.Parse(args[2]), args.Length > 3 ? args[3].ToLowerInvariant() : "left",
+                          args.Length > 4 && args[4].ToLowerInvariant() == "double");
+                    break;
+                case "move":
+                    SetCursorPos(int.Parse(args[1]), int.Parse(args[2]));
+                    break;
+                case "scroll":
+                    int clicks = int.Parse(args[1]);
+                    Mouse(MOUSEEVENTF_WHEEL, (uint)(clicks * 120));
+                    break;
+                case "active":
+                    Console.WriteLine(WinJson(GetForegroundWindow()));
+                    break;
+                case "windows":
+                    List<string> items = new List<string>();
+                    foreach (IntPtr h in VisibleWindows()) items.Add(WinJson(h));
+                    Console.WriteLine("[" + string.Join(",", items.ToArray()) + "]");
+                    break;
+                case "focus":
+                    string q = string.Join(" ", args, 1, args.Length - 1).ToLowerInvariant();
+                    foreach (IntPtr h in VisibleWindows())
+                    {
+                        string j = WinJson(h).ToLowerInvariant();
+                        if (j.Contains(q)) { ForceForeground(h); Console.WriteLine(WinJson(h)); return 0; }
+                    }
+                    Console.Error.WriteLine("window not found");
+                    return 1;
+                default:
+                    Console.Error.WriteLine("unknown command " + cmd);
+                    return 2;
+            }
+            Console.WriteLine("ok");
+            return 0;
+        }
+        catch (Exception e)
+        {
+            Console.Error.WriteLine(e.Message);
+            return 1;
+        }
+    }
+}

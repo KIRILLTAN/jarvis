@@ -1,0 +1,209 @@
+// Settings window logic.
+(function () {
+  const api = window.island;
+  const $ = (s) => document.querySelector(s);
+  let s = {};
+
+  // navigation
+  function go(section) {
+    if (!document.getElementById(section)) return;
+    document.querySelectorAll('.sidebar a').forEach((a) => a.classList.toggle('active', a.dataset.section === section));
+    document.querySelectorAll('.page').forEach((p) => p.classList.toggle('active', p.id === section));
+    if (section === 'memory') loadMemory();
+    if (section === 'voice') startMeter(); else stopMeter();
+  }
+  document.querySelectorAll('.sidebar a').forEach((a) => (a.onclick = () => go(a.dataset.section)));
+  api.onSettingsSection(go);
+
+  async function save(patch) {
+    s = await api.setSettings(patch);
+    renderKeyState();
+  }
+
+  // bind generic controls
+  function bind() {
+    document.querySelectorAll('[data-key]').forEach((el) => {
+      const key = el.dataset.key;
+      if (el.classList.contains('segmented')) {
+        el.querySelectorAll('button').forEach((b) => {
+          b.classList.toggle('on', b.value === String(s[key]));
+          b.onclick = () => {
+            el.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b));
+            save({ [key]: b.value });
+          };
+        });
+        return;
+      }
+      if (el.type === 'checkbox') {
+        el.checked = !!s[key];
+        el.onchange = () => save({ [key]: el.checked });
+      } else if (el.type === 'range') {
+        el.value = s[key];
+        el.onchange = () => save({ [key]: Number(el.value) });
+      } else if (el.tagName === 'SELECT') {
+        if (s[key] !== undefined) el.value = String(s[key]);
+        el.onchange = () => save({ [key]: key === 'displayId' ? Number(el.value) : el.value });
+      } else {
+        el.value = s[key] ?? '';
+        el.onchange = () => save({ [key]: el.value.trim() });
+      }
+    });
+  }
+
+  function renderKeyState() {
+    const st = $('#keyState');
+    st.className = 'hint ' + (s.hasApiKey ? 'ok' : 'bad');
+    st.textContent = s.hasApiKey ? `Ключ сохранён: ${s.apiKeyHint}` : 'Ключ не задан';
+  }
+
+  $('#saveKey').onclick = async () => {
+    const v = $('#apiKey').value.trim();
+    if (!v) return;
+    await save({ apiKey: v });
+    $('#apiKey').value = '';
+    $('#testKey').click();
+  };
+  $('#testKey').onclick = async () => {
+    const st = $('#keyState');
+    st.className = 'hint';
+    st.textContent = 'Проверяю…';
+    const r = await api.testKey($('#apiKey').value.trim() || null);
+    st.className = 'hint ' + (r.ok ? 'ok' : 'bad');
+    st.textContent = r.ok ? 'Ключ работает ✓' : `Ошибка: ${r.error}`;
+  };
+
+  // microphones
+  async function loadMics() {
+    try {
+      const tmp = await navigator.mediaDevices.getUserMedia({ audio: true });
+      tmp.getTracks().forEach((t) => t.stop());
+    } catch { /* permission denied */ }
+    const devs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audioinput');
+    const sel = $('#mic');
+    sel.innerHTML = '';
+    for (const d of devs) {
+      const o = document.createElement('option');
+      o.value = d.deviceId;
+      o.textContent = d.deviceId === 'default' ? `По умолчанию (${d.label.replace(/^По умолчанию - |^Default - /, '')})` : d.label || 'Микрофон';
+      sel.appendChild(o);
+    }
+    sel.value = s.micDeviceId || 'default';
+    if (!sel.value && sel.options.length) sel.value = sel.options[0].value;
+  }
+  navigator.mediaDevices.addEventListener('devicechange', loadMics);
+
+  let meterStream = null;
+  let meterCtx = null;
+  async function startMeter() {
+    stopMeter();
+    try {
+      const id = $('#mic').value;
+      meterStream = await navigator.mediaDevices.getUserMedia({ audio: id && id !== 'default' ? { deviceId: { exact: id } } : true });
+      meterCtx = new AudioContext();
+      const an = meterCtx.createAnalyser();
+      an.fftSize = 512;
+      meterCtx.createMediaStreamSource(meterStream).connect(an);
+      const buf = new Float32Array(an.fftSize);
+      const loop = () => {
+        if (!meterCtx) return;
+        an.getFloatTimeDomainData(buf);
+        let sum = 0;
+        for (const v of buf) sum += v * v;
+        $('#meter').style.width = `${Math.min(100, Math.sqrt(sum / buf.length) * 900)}%`;
+        requestAnimationFrame(loop);
+      };
+      loop();
+    } catch { /* no mic */ }
+  }
+  function stopMeter() {
+    if (meterStream) meterStream.getTracks().forEach((t) => t.stop());
+    if (meterCtx) meterCtx.close();
+    meterStream = null;
+    meterCtx = null;
+    $('#meter').style.width = '0';
+  }
+  $('#mic').addEventListener('change', () => setTimeout(startMeter, 100));
+
+  // voices
+  function loadVoices() {
+    const voices = speechSynthesis.getVoices();
+    const sel = $('#ttsVoice');
+    sel.innerHTML = '<option value="">Автоматически</option>';
+    voices
+      .slice()
+      .sort((a, b) => (b.lang.startsWith('ru') - a.lang.startsWith('ru')) || a.name.localeCompare(b.name))
+      .forEach((v) => {
+        const o = document.createElement('option');
+        o.value = v.name;
+        o.textContent = `${v.name} (${v.lang})`;
+        sel.appendChild(o);
+      });
+    sel.value = s.ttsVoice || '';
+  }
+  speechSynthesis.onvoiceschanged = loadVoices;
+  $('#testVoice').onclick = () => {
+    speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(s.language === 'en' ? 'Hi! I am Claude, your assistant.' : 'Привет! Я Claude, твой помощник. Чем помочь?');
+    const v = speechSynthesis.getVoices().find((x) => x.name === s.ttsVoice)
+      || speechSynthesis.getVoices().find((x) => x.lang.startsWith(s.language === 'en' ? 'en' : 'ru'));
+    if (v) u.voice = v;
+    u.rate = s.ttsRate || 1;
+    speechSynthesis.speak(u);
+  };
+
+  // memory
+  async function loadMemory() {
+    const items = await api.memoryList();
+    const box = $('#memoryList');
+    box.innerHTML = '';
+    if (!items.length) {
+      box.innerHTML = '<div class="mem"><span class="hint">Пока пусто. Claude запоминает важное сам, или скажи «запомни, что…».</span></div>';
+      return;
+    }
+    items.forEach((f, i) => {
+      const row = document.createElement('div');
+      row.className = 'mem';
+      const span = document.createElement('span');
+      span.textContent = f;
+      const b = document.createElement('button');
+      b.textContent = '✕';
+      b.title = 'Удалить';
+      b.onclick = async () => { await api.memoryRemove(i); loadMemory(); };
+      row.append(span, b);
+      box.appendChild(row);
+    });
+  }
+  $('#memoryClear').onclick = async () => {
+    if (confirm('Удалить всё, что Claude запомнил?')) { await api.memoryClear(); loadMemory(); }
+  };
+
+  // about
+  $('#checkUpdate').onclick = async () => {
+    const b = $('#checkUpdate');
+    b.textContent = 'Проверяю…';
+    const r = await api.checkUpdate();
+    if (r.error) b.textContent = 'Ошибка проверки';
+    else if (r.available) {
+      b.textContent = `Обновить до ${r.latest}`;
+      b.classList.add('primary');
+      b.onclick = () => api.installUpdate();
+    } else b.textContent = 'Последняя версия ✓';
+  };
+  $('#quit').onclick = () => api.quit();
+
+  (async () => {
+    s = await api.getSettings();
+    const info = await api.appInfo();
+    $('#version').textContent = `v${info.version}`;
+    $('#repo').textContent = `github.com/${info.repo}`;
+    $('#openRepo').onclick = () => window.open(`https://github.com/${info.repo}`, '_blank');
+    const disp = $('#display');
+    disp.innerHTML = '<option value="0">Основной экран</option>' + info.displays.map((d) => `<option value="${d.id}">${d.label}</option>`).join('');
+    await loadMics();
+    loadVoices();
+    bind();
+    renderKeyState();
+    go(location.hash.slice(1) || 'account');
+    api.onSettings((v) => { s = v; renderKeyState(); });
+  })();
+})();

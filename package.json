@@ -1,0 +1,27 @@
+{
+  "name": "claude-island",
+  "productName": "Claude Island",
+  "version": "1.0.0",
+  "description": "Dynamic Island-style AI assistant for Windows powered by Claude",
+  "main": "src/main/main.js",
+  "author": "KIRILLTAN",
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "start": "npm run build:helper && electron .",
+    "build:helper": "node scripts/build-helper.js",
+    "build:launcher": "node scripts/build-launcher.js",
+    "package": "node scripts/package.js",
+    "dist": "npm run build:helper && npm run build:launcher && npm run package"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.23.0",
+    "adm-zip": "^0.6.1",
+    "tar": "^7.4.3",
+    "vosk-browser": "^0.0.8",
+    "marked": "^15.0.0"
+  },
+  "devDependencies": {
+    "electron": "44.7.0"
+  }
+}

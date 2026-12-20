@@ -1,0 +1,427 @@
+// Island UI state machine.
+(function () {
+  const api = window.island;
+  const $ = (s, r = document) => r.querySelector(s);
+  const el = $('#island');
+  const promptEl = $('#prompt');
+  const answerEl = $('.answer-text');
+  const statusEl = $('.view[data-name="thinking"] .status');
+  const questionEl = $('.view[data-name="thinking"] .question');
+  const transcriptEl = $('.transcript');
+  const bars = [...document.querySelectorAll('.wave b')];
+  const orbs = [...document.querySelectorAll('.orb')];
+
+  let settings = {};
+  let view = 'idle';
+  let busy = false;
+  let lastSource = 'text';
+  let lastAnswer = '';
+  let streamText = '';
+  let collapseTimer = null;
+  let hovering = false;
+  let pinned = false;
+  let confirmId = null;
+  let notifyQueue = [];
+  let notifyTimer = null;
+  const timers = []; // {end, text}
+
+  // ── sizing ───────────────────────────────────────────────
+  const SIZES = {
+    idle: [126, 36, 18],
+    listening: [400, 58, 29],
+    thinking: [420, 60, 30],
+    input: [500, 54, 27],
+    notify: [360, 50, 25],
+  };
+
+  function setSize(w, h, r) {
+    el.style.setProperty('--w', `${w}px`);
+    el.style.setProperty('--h', `${h}px`);
+    el.style.setProperty('--r', `${r}px`);
+  }
+
+  function idleSize() {
+    const t = nextTimer();
+    if (t) return [176, 36, 18];
+    return SIZES.idle;
+  }
+
+  function setView(name) {
+    view = name;
+    el.dataset.view = name;
+    el.classList.toggle('expanded', name !== 'idle');
+    el.classList.remove('hover-idle');
+    if (name === 'idle') setSize(...idleSize());
+    else if (name === 'answer') sizeAnswer();
+    else if (name === 'confirm') sizeConfirm();
+    else setSize(...SIZES[name]);
+    if (name !== 'input') api.setFocus(false);
+    if (name === 'idle') flushNotify();
+  }
+
+  function sizeAnswer() {
+    const maxText = 260;
+    answerEl.style.maxHeight = `${maxText}px`;
+    const textH = Math.min(maxText, answerEl.scrollHeight);
+    const h = Math.max(92, 12 + 26 + 8 + textH + 16);
+    setSize(500, h, Math.min(34, h / 2));
+  }
+
+  function sizeConfirm() {
+    const box = $('.view[data-name="confirm"]');
+    const h = Math.min(300, Math.max(150, box.scrollHeight + 4));
+    setSize(500, h, 32);
+  }
+
+  // ── hit testing so clicks pass through everywhere except our UI ──
+  let interactive = false;
+  document.addEventListener('mousemove', (e) => {
+    const inside = !!e.target.closest('#island, .panel');
+    if (inside !== interactive) {
+      interactive = inside;
+      api.setInteractive(inside);
+    }
+    const overIsland = !!e.target.closest('#island');
+    if (overIsland !== hovering) {
+      hovering = overIsland;
+      if (view === 'idle') el.classList.toggle('hover-idle', hovering);
+      if (!hovering && view === 'answer' && !pinned && !busy) scheduleCollapse(4000);
+    }
+  });
+  document.addEventListener('mouseleave', () => {
+    if (interactive) { interactive = false; api.setInteractive(false); }
+    hovering = false;
+    el.classList.remove('hover-idle');
+  });
+
+  // ── input ────────────────────────────────────────────────
+  function openInput(prefill = '') {
+    clearTimeout(collapseTimer);
+    setView('input');
+    api.setFocus(true);
+    promptEl.value = prefill;
+    setTimeout(() => promptEl.focus(), 60);
+  }
+
+  function closeInput() {
+    promptEl.blur();
+    api.setFocus(false);
+    if (view === 'input') setView(busy ? 'thinking' : 'idle');
+  }
+
+  function submit(text, source = 'text') {
+    text = (text || '').trim();
+    if (!text) return;
+    TTS.stop();
+    lastSource = source;
+    busy = true;
+    pinned = false;
+    streamText = '';
+    questionEl.textContent = text;
+    statusEl.textContent = 'Думаю…';
+    window.Sounds.play('send');
+    setView('thinking');
+    api.ask(text, source);
+  }
+
+  promptEl.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit(promptEl.value); promptEl.value = ''; }
+    if (e.key === 'Escape') closeInput();
+  });
+  window.addEventListener('blur', () => {
+    if (view === 'input' && !promptEl.value.trim()) closeInput();
+  });
+  $('.view[data-name="input"] .send').onclick = () => { submit(promptEl.value); promptEl.value = ''; };
+  $('.view[data-name="input"] .settings').onclick = () => { closeInput(); api.openSettings(); };
+  $('.view[data-name="input"] .mic').onclick = async () => {
+    closeInput();
+    try { await Voice.listenNow(); } catch (e) { notify({ kind: 'error', text: 'Микрофон недоступен: ' + e.message }); }
+  };
+
+  el.addEventListener('click', (e) => {
+    if (view === 'idle') {
+      el.classList.add('squish');
+      setTimeout(() => el.classList.remove('squish'), 140);
+      openInput();
+    } else if (view === 'answer' && e.target.closest('.answer-text')) {
+      pinned = true;
+      clearTimeout(collapseTimer);
+    } else if (view === 'notify' && !e.target.closest('button')) {
+      hideNotify();
+    }
+  });
+  el.addEventListener('contextmenu', (e) => { e.preventDefault(); api.openSettings(); });
+
+  $('.view[data-name="thinking"] .stop').onclick = (e) => {
+    e.stopPropagation();
+    api.cancel();
+    busy = false;
+    TTS.stop();
+    Voice.idle();
+    setView('idle');
+  };
+  $('.view[data-name="answer"] .close').onclick = (e) => { e.stopPropagation(); TTS.stop(); Voice.idle(); setView('idle'); };
+  $('.view[data-name="answer"] .reply').onclick = (e) => { e.stopPropagation(); TTS.stop(); openInput(); };
+  $('.view[data-name="answer"] .speak').onclick = (e) => {
+    e.stopPropagation();
+    if (TTS.speaking) { TTS.stop(); return; }
+    speak(lastAnswer);
+  };
+
+  // ── confirm ──────────────────────────────────────────────
+  function askConfirm({ id, title, detail }) {
+    confirmId = id;
+    $('.confirm-title').textContent = title;
+    $('.confirm-detail').textContent = detail;
+    clearTimeout(collapseTimer);
+    setView('confirm');
+    window.Sounds.play('pop');
+  }
+  function replyConfirm(ok) {
+    if (confirmId == null) return;
+    api.confirmReply(confirmId, ok);
+    confirmId = null;
+    statusEl.textContent = ok ? 'Выполняю…' : 'Отменено';
+    setView('thinking');
+  }
+  $('.pill-btn.allow').onclick = (e) => { e.stopPropagation(); replyConfirm(true); };
+  $('.pill-btn.deny').onclick = (e) => { e.stopPropagation(); replyConfirm(false); };
+
+  // ── answer streaming ────────────────────────────────────
+  function showAnswer(text, { streaming = false, error = false } = {}) {
+    answerEl.classList.toggle('error', error);
+    answerEl.textContent = text;
+    if (streaming) {
+      const c = document.createElement('span');
+      c.className = 'cursor';
+      answerEl.appendChild(c);
+    }
+    if (view !== 'answer' && view !== 'confirm' && view !== 'input') setView('answer');
+    else if (view === 'answer') sizeAnswer();
+    answerEl.scrollTop = answerEl.scrollHeight;
+  }
+
+  function scheduleCollapse(ms) {
+    clearTimeout(collapseTimer);
+    collapseTimer = setTimeout(() => {
+      if (hovering || pinned || busy || TTS.speaking) return scheduleCollapse(3000);
+      if (view === 'answer') setView('idle');
+    }, ms);
+  }
+
+  async function speak(text) {
+    $('.icon-btn.speak').classList.add('on');
+    Voice.setState('busy');
+    await TTS.speak(text, { voice: settings.ttsVoice, lang: settings.language === 'en' ? 'en' : 'ru', rate: settings.ttsRate || 1 });
+    $('.icon-btn.speak').classList.remove('on');
+    Voice.idle();
+  }
+
+  api.onAgent(async (ev) => {
+    switch (ev.type) {
+      case 'status':
+        if (!busy) return;
+        statusEl.textContent = ev.text;
+        if (view === 'answer' && !streamText.trim()) setView('thinking');
+        break;
+      case 'delta':
+        if (!busy) return;
+        streamText += ev.text;
+        if (streamText.trim()) showAnswer(streamText, { streaming: true });
+        break;
+      case 'new-step':
+        streamText = '';
+        if (view === 'answer') setView('thinking');
+        break;
+      case 'confirm':
+        askConfirm(ev);
+        break;
+      case 'done': {
+        busy = false;
+        lastAnswer = (ev.text || streamText || '').trim() || 'Готово.';
+        showAnswer(lastAnswer);
+        window.Sounds.play('done');
+        const wantVoice = settings.voiceReplies && (ev.source === 'voice' || lastSource === 'voice');
+        if (wantVoice) {
+          await speak(lastAnswer);
+          scheduleCollapse(5000);
+        } else {
+          Voice.idle();
+          scheduleCollapse(Math.min(25000, Math.max(7000, lastAnswer.length * 70)));
+        }
+        break;
+      }
+      case 'error':
+        busy = false;
+        lastAnswer = ev.text;
+        showAnswer(ev.text, { error: true });
+        el.classList.remove('shake'); void el.offsetWidth; el.classList.add('shake');
+        window.Sounds.play('error');
+        Voice.idle();
+        scheduleCollapse(12000);
+        break;
+      case 'cancelled':
+        busy = false;
+        Voice.idle();
+        if (view !== 'input') setView('idle');
+        break;
+      case 'reset':
+        notify({ kind: 'info', text: 'Новый диалог' });
+        break;
+    }
+  });
+
+  // ── notifications & timers ──────────────────────────────
+  const NOTIFY_ICONS = { info: 'ℹ️', error: '⚠️', update: '⬆️', timer: '⏰', 'timer-set': '⏱️', model: '🎙️' };
+
+  function notify(n) {
+    if (n.kind === 'timer-set' && n.seconds) {
+      timers.push({ end: Date.now() + n.seconds * 1000, text: n.text });
+      if (view === 'idle') setView('idle');
+    }
+    if (n.kind === 'timer') {
+      timers.splice(0, timers.length, ...timers.filter((t) => t.end > Date.now() + 500));
+      window.Sounds.play('timer');
+      if (settings.voiceReplies) setTimeout(() => speak(n.text), 1300);
+      return showNotify(n, true);
+    }
+    if (view === 'idle') showNotify(n);
+    else notifyQueue.push(n);
+  }
+
+  function showNotify(n, force) {
+    if (!force && view !== 'idle') return notifyQueue.push(n);
+    clearTimeout(notifyTimer);
+    $('.notify-icon').textContent = NOTIFY_ICONS[n.kind] || '✨';
+    $('.notify-text').textContent = n.text;
+    const btn = $('.notify-action');
+    btn.classList.add('hidden');
+    if (n.kind === 'update') {
+      btn.textContent = 'Обновить';
+      btn.classList.remove('hidden');
+      btn.onclick = async (e) => {
+        e.stopPropagation();
+        const ok = await api.installUpdate();
+        if (!ok) $('.notify-text').textContent = 'Запусти ClaudeIslandSetup.exe для обновления';
+      };
+    }
+    setView('notify');
+    if (n.kind === 'error') window.Sounds.play('error');
+    notifyTimer = setTimeout(hideNotify, n.kind === 'update' ? 12000 : n.kind === 'timer' ? 15000 : 4200);
+  }
+
+  function hideNotify() {
+    clearTimeout(notifyTimer);
+    if (view === 'notify') setView('idle');
+  }
+
+  function flushNotify() {
+    if (notifyQueue.length) {
+      const n = notifyQueue.shift();
+      setTimeout(() => { if (view === 'idle') showNotify(n); else notifyQueue.unshift(n); }, 700);
+    }
+  }
+
+  function nextTimer() {
+    const now = Date.now();
+    const active = timers.filter((t) => t.end > now);
+    return active.sort((a, b) => a.end - b.end)[0];
+  }
+
+  setInterval(() => {
+    const badge = $('.idle-badge');
+    const t = nextTimer();
+    if (t) {
+      const s = Math.max(0, Math.round((t.end - Date.now()) / 1000));
+      const h = Math.floor(s / 3600);
+      const m = Math.floor((s % 3600) / 60);
+      const ss = String(s % 60).padStart(2, '0');
+      badge.textContent = `⏱ ${h ? h + ':' + String(m).padStart(2, '0') : m}:${ss}`;
+    } else badge.textContent = '';
+    if (view === 'idle' && !hovering) setSize(...idleSize());
+  }, 1000);
+
+  api.onNotify(notify);
+  api.onPanelShow((p) => window.Panels.show(p));
+  api.onPanelClose(({ id }) => window.Panels.close(id));
+  api.onCommand((c) => {
+    if (c.type === 'toggle-input') view === 'input' ? closeInput() : openInput();
+    if (c.type === 'open-input') openInput();
+  });
+
+  // ── voice wiring ─────────────────────────────────────────
+  const micDot = $('.mic-dot');
+  Voice.addEventListener('state', (e) => {
+    micDot.className = 'dot mic-dot ' + ({ sleep: 'on', awake: 'on', busy: 'on', loading: 'loading', off: '' }[e.detail] || '');
+  });
+  Voice.addEventListener('wake', () => {
+    if (view === 'confirm' || view === 'input') return;
+    TTS.stop();
+    if (busy) api.cancel();
+    busy = false;
+    transcriptEl.classList.remove('has-text');
+    $('.transcript .text').textContent = '';
+    window.Sounds.play('wake');
+    clearTimeout(collapseTimer);
+    setView('listening');
+  });
+  Voice.addEventListener('partial', (e) => {
+    if (view !== 'listening') return;
+    $('.transcript .text').textContent = e.detail;
+    transcriptEl.classList.toggle('has-text', !!e.detail);
+  });
+  Voice.addEventListener('command', (e) => {
+    if (view === 'confirm') return;
+    $('.transcript .text').textContent = e.detail;
+    submit(e.detail, 'voice');
+  });
+  Voice.addEventListener('timeout', () => { if (view === 'listening') setView('idle'); });
+  Voice.addEventListener('interrupt', () => { TTS.stop(); });
+  Voice.addEventListener('model-download', () => notify({ kind: 'model', text: 'Скачиваю голосовую модель (~45 МБ)…' }));
+  Voice.addEventListener('error', (e) => notify({ kind: 'error', text: 'Голос: ' + e.detail }));
+  Voice.addEventListener('level', (e) => {
+    const lv = e.detail;
+    for (const o of orbs) o.style.setProperty('--level', view === 'listening' ? lv.toFixed(3) : 0);
+    if (view !== 'listening') return;
+    const t = performance.now() / 160;
+    bars.forEach((b, i) => {
+      const wobble = 0.55 + 0.45 * Math.sin(t + i * 1.3);
+      b.style.height = `${Math.max(5, Math.min(26, 5 + lv * 34 * wobble))}px`;
+    });
+  });
+  api.onModelProgress(({ progress }) => {
+    if (view === 'notify' && $('.notify-icon').textContent === NOTIFY_ICONS.model) {
+      $('.notify-text').textContent = progress >= 1 ? 'Голосовая модель готова' : `Скачиваю голосовую модель… ${Math.round(progress * 100)}%`;
+      clearTimeout(notifyTimer);
+      notifyTimer = setTimeout(hideNotify, progress >= 1 ? 2500 : 60000);
+    }
+  });
+
+  // ── theme & settings ─────────────────────────────────────
+  function applyTheme(t) {
+    const html = document.documentElement;
+    html.dataset.theme = t.dark ? 'dark' : 'light';
+    const style = settings.islandStyle || t.style || 'auto';
+    html.dataset.island = style === 'auto' ? (t.dark ? 'dark' : 'light') : style;
+    html.style.setProperty('--accent', settings.useAccent === false ? '#0a84ff' : t.accent);
+  }
+
+  async function applySettings(s) {
+    settings = s;
+    window.Sounds.setEnabled(s.sounds !== false);
+    applyTheme(await api.getTheme());
+    Voice.configure({ micDeviceId: s.micDeviceId, language: s.language, wakeEnabled: s.wakeEnabled, wakeWord: s.wakeWord });
+    if (!s.wakeEnabled) micDot.className = 'dot mic-dot';
+  }
+
+  api.onTheme(applyTheme);
+  api.onSettings(applySettings);
+
+  (async () => {
+    await TTS.load();
+    await applySettings(await api.getSettings());
+    setView('idle');
+    // Little hello animation on launch.
+    setTimeout(() => notify({ kind: 'info', text: settings.hasApiKey ? `Скажи «${settings.wakeWord || 'Claude'}» или нажми на островок` : 'Добавь API-ключ в настройках' }), 600);
+  })();
+})();
