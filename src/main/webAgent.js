@@ -1,6 +1,6 @@
 // Free provider: drives the Alice web chat (alice.yandex.ru) in a hidden browser window.
 // No API key. Alice searches the web herself; PC actions come back as "@@command" lines.
-const { BrowserWindow } = require('electron');
+const { app, BrowserWindow } = require('electron');
 const { EventEmitter } = require('events');
 const os = require('os');
 const memory = require('./memory');
@@ -143,7 +143,9 @@ class WebAgent extends EventEmitter {
     });
     this.win.webContents.setUserAgent(UA);
     this.win.webContents.setAudioMuted(true);
-    this.win.on('close', (e) => { e.preventDefault(); this.win.hide(); });
+    // Closing the Alice window only hides it, except when the app itself is quitting
+    // (otherwise the hidden window would keep a zombie process alive and block the next launch).
+    this.win.on('close', (e) => { if (!app.isQuitting) { e.preventDefault(); this.win.hide(); } });
     this.ready = null;
     return this.win;
   }

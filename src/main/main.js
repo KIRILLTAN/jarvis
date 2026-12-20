@@ -351,6 +351,9 @@ app.whenReady().then(() => {
   screen.on('display-removed', () => island && island.setBounds(islandBounds()));
 
   if (process.env.ISLAND_SELFTEST) { selfTest(process.env.ISLAND_SELFTEST); return; }
+  if (process.env.ISLAND_QUIT_TEST) { // checks that quitting with the Alice window open really ends the process
+    setTimeout(() => { webAgent.window(); setTimeout(() => app.quit(), 2000); }, 2000);
+  }
   if (process.env.ISLAND_ALICE_TEST) {
     const fs = require('fs');
     const log = (l) => fs.appendFileSync(process.env.ISLAND_ALICE_LOG, `${new Date().toISOString()} ${l}\n`);
@@ -413,6 +416,15 @@ async function selfTest(dir) {
   app.exit(0);
 }
 
-app.on('second-instance', () => send('island:command', { type: 'open-input' }));
+app.on('before-quit', () => { app.isQuitting = true; });
+// Launching Jarvis again while it runs: bring the island forward instead of silently doing nothing.
+app.on('second-instance', () => {
+  if (island && !island.isDestroyed()) {
+    island.showInactive();
+    island.moveTop();
+    send('island:notify', { kind: 'info', text: 'Джарвис уже работает, сэр' });
+    setTimeout(() => send('island:command', { type: 'open-input' }), 900);
+  }
+});
 app.on('will-quit', () => globalShortcut.unregisterAll());
 app.on('window-all-closed', (e) => e.preventDefault());
