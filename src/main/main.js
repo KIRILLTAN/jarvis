@@ -12,6 +12,7 @@ const apps = require('./apps');
 const sysinfo = require('./sysinfo');
 const { ToolRunner, runHelper } = require('./tools');
 const voiceModel = require('./voiceModel');
+const neuralVoice = require('./neuralVoice');
 const updater = require('./updater');
 const memory = require('./memory');
 
@@ -305,6 +306,13 @@ function setupIpc() {
     return `app://bundle/__models/${encodeURIComponent(path.basename(file))}`;
   });
   ipcMain.handle('voice:model-ready', (_e, lang) => voiceModel.isReady(lang));
+  // Neural "Jarvis" voice (Piper). Returns WAV bytes, or null so the caller falls back to the system voice.
+  ipcMain.handle('tts:synth', async (_e, { text, rate }) => {
+    if (!neuralVoice.isReady()) { downloadNeuralVoice(false); return null; }
+    try { return await neuralVoice.synth(text, rate || 1); } catch (e) { console.error('tts', e.message); return null; }
+  });
+  ipcMain.handle('tts:status', () => neuralVoice.status());
+  ipcMain.handle('tts:download', () => downloadNeuralVoice(true));
   ipcMain.handle('memory:list', () => memory.list());
   ipcMain.handle('memory:remove', (_e, i) => { memory.remove(i); return memory.list(); });
   ipcMain.handle('memory:clear', () => { memory.clear(); return []; });
@@ -343,6 +351,29 @@ function setupProtocol() {
   });
 }
 
+// Fetches the Jarvis voice once (~63 MB) in the background; the system voice speaks meanwhile.
+let voiceDownloadFailed = false;
+async function downloadNeuralVoice(manual) {
+  if (neuralVoice.isReady()) return neuralVoice.status();
+  if (voiceDownloadFailed && !manual) return neuralVoice.status();
+  try {
+    let last = -1;
+    await neuralVoice.ensure((p) => {
+      const pct = Math.floor(p * 100);
+      if (pct === last) return;
+      last = pct;
+      for (const w of BrowserWindow.getAllWindows()) w.webContents.send('tts:progress', p);
+    });
+    send('island:notify', { kind: 'info', text: 'Голос Джарвиса загружен, сэр' });
+  } catch (e) {
+    voiceDownloadFailed = true;
+    console.error('voice download', e);
+    if (manual) send('island:notify', { kind: 'error', text: 'Не удалось скачать голос Джарвиса' });
+  }
+  for (const w of BrowserWindow.getAllWindows()) w.webContents.send('tts:progress', null);
+  return neuralVoice.status();
+}
+
 function applySideEffects() {
   registerHotkey();
   if (app.isPackaged) app.setLoginItemSettings({ openAtLogin: !!settings.get('autostart') });
@@ -379,7 +410,8 @@ app.whenReady().then(() => {
   screen.on('display-removed', () => island && island.setBounds(islandBounds()));
 
   if (process.env.ISLAND_SELFTEST) { selfTest(process.env.ISLAND_SELFTEST); return; }
-  setTimeout(() => apps.list().catch(() => {}), 4000); // warm the app list so «открой стим» is instant
+  setTimeout(() => apps.list().catch(() => {}), 4000);
+  setTimeout(() => { if (settings.get('voiceReplies') && !settings.get('ttsVoice')) downloadNeuralVoice(false); }, 8000); // warm the app list so «открой стим» is instant
   if (process.env.ISLAND_QUIT_TEST) { // checks that quitting with the Alice window open really ends the process
     setTimeout(() => { webAgent.window(); setTimeout(() => app.quit(), 2000); }, 2000);
   }

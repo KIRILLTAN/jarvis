@@ -274,11 +274,40 @@
         .replace(/\s+/g, ' ')
         .trim();
     },
-    speak(text, { voice, lang = 'ru', rate = 1, pitch = 0.9 } = {}) {
+    // Empty voice setting = the neural Jarvis voice (Piper «Руслан»), falling back to Windows voices.
+    async speak(text, { voice, lang = 'ru', rate = 1, pitch = 0.9 } = {}) {
+      this.stop();
+      const clean = this.clean(text);
+      if (!clean) return;
+      const token = (this.token = (this.token || 0) + 1);
+      if (!voice && lang === 'ru' && window.island && window.island.ttsSynth) {
+        this.speaking = true;
+        let wav = null;
+        try { wav = await window.island.ttsSynth(clean, rate); } catch { wav = null; }
+        if (token !== this.token) return; // stopped or replaced while synthesizing
+        if (wav) return this.play(wav, token);
+        this.speaking = false;
+      }
+      return this.speakSystem(clean, { voice, lang, rate, pitch });
+    },
+    play(wav, token) {
       return new Promise((resolve) => {
-        speechSynthesis.cancel();
-        const clean = this.clean(text);
-        if (!clean) return resolve();
+        const url = URL.createObjectURL(new Blob([wav], { type: 'audio/wav' }));
+        const a = new Audio(url);
+        // A slightly lower, calmer delivery: play a touch slower without preserving pitch.
+        a.preservesPitch = false;
+        a.playbackRate = 0.96;
+        this.audio = a;
+        this.speaking = true;
+        const end = () => { URL.revokeObjectURL(url); if (this.audio === a) { this.audio = null; this.speaking = false; } resolve(); };
+        a.onended = a.onerror = end;
+        a.onpause = () => { if (a.currentTime < a.duration) end(); };
+        a.play().catch(end);
+        if (token !== this.token) a.pause();
+      });
+    },
+    speakSystem(clean, { voice, lang = 'ru', rate = 1, pitch = 0.9 } = {}) {
+      return new Promise((resolve) => {
         const u = new SpeechSynthesisUtterance(clean);
         const v = this.pick(voice, lang);
         if (v) { u.voice = v; u.lang = v.lang; }
@@ -289,7 +318,12 @@
         speechSynthesis.speak(u);
       });
     },
-    stop() { speechSynthesis.cancel(); this.speaking = false; },
+    stop() {
+      this.token = (this.token || 0) + 1;
+      if (this.audio) { const a = this.audio; this.audio = null; a.pause(); }
+      speechSynthesis.cancel();
+      this.speaking = false;
+    },
   };
 
   window.Voice = new Voice();

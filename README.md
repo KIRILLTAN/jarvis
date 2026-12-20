@@ -40,3 +40,7 @@ npm run dist       # dist/Jarvis-vX.Y.Z-win-x64.zip + dist/JarvisSetup.exe
 - `src/renderer` — интерфейс островка, панели, голос, окно настроек.
 - `native/WinInput.cs` — помощник для клавиатуры/мыши/окон.
 - `native/Launcher.cs` — установщик/лаунчер/обновлятор.
+
+## Голос
+
+Джарвис говорит офлайн-нейросетью [Piper](https://github.com/rhasspy/piper) (MIT), голосом «Руслан» (`ru_RU-ruslan-medium`). Голос обучен на корпусе [RUSLAN](https://ruslan-corpus.github.io/) под лицензией CC BY-NC-SA 4.0, поэтому только для некоммерческого использования. Модель (63 МБ) скачивается при первом запуске. В настройках можно выбрать любой голос Windows.

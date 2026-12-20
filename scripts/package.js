@@ -26,6 +26,25 @@ async function ensureRcedit() {
   return exe;
 }
 
+// Piper TTS engine for the offline "Jarvis" voice (the voice model itself is downloaded by the app).
+const PIPER_URL = 'https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_windows_amd64.zip';
+async function ensurePiper() {
+  const dst = path.join(root, 'resources', 'piper');
+  if (fs.existsSync(path.join(dst, 'piper.exe'))) return;
+  console.log('downloading piper…');
+  fs.mkdirSync(tools, { recursive: true });
+  const zip = path.join(tools, 'piper.zip');
+  const res = await fetch(PIPER_URL);
+  if (!res.ok) throw new Error('piper download failed: ' + res.status);
+  fs.writeFileSync(zip, Buffer.from(await res.arrayBuffer()));
+  const tmp = path.join(tools, 'piper-x');
+  rm(tmp);
+  execFileSync(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe'), ['-xf', zip, '-C', (fs.mkdirSync(tmp, { recursive: true }), tmp)]);
+  cp(path.join(tmp, 'piper'), dst);
+  rm(path.join(dst, 'libtashkeel_model.ort')); // Arabic diacritics only
+  rm(tmp);
+}
+
 function prodModules() {
   const out = execFileSync('npm', ['ls', '--omit=dev', '--parseable', '--all'], { cwd: root, encoding: 'utf8', shell: true });
   return out.split(/\r?\n/).filter((p) => p && path.resolve(p) !== path.resolve(root));
@@ -38,6 +57,7 @@ function prodModules() {
     execFileSync(process.execPath, [path.join(root, 'node_modules', 'electron', 'install.js')], { stdio: 'inherit' });
   }
   if (!fs.existsSync(path.join(electronDist, 'electron.exe'))) throw new Error('electron/dist missing after install');
+  await ensurePiper();
   rm(build);
   fs.mkdirSync(build, { recursive: true });
 

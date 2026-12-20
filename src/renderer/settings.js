@@ -167,7 +167,7 @@
   function loadVoices() {
     const voices = speechSynthesis.getVoices();
     const sel = $('#ttsVoice');
-    sel.innerHTML = '<option value="">Автоматически</option>';
+    sel.innerHTML = '<option value="">Джарвис (нейросеть, офлайн)</option>';
     voices
       .slice()
       .sort((a, b) => (b.lang.startsWith('ru') - a.lang.startsWith('ru')) || a.name.localeCompare(b.name))
@@ -180,8 +180,35 @@
     sel.value = s.ttsVoice || '';
   }
   speechSynthesis.onvoiceschanged = loadVoices;
-  $('#testVoice').onclick = () => {
+  // Neural voice status: downloaded / downloading / offer to download.
+  async function neuralStatus(p) {
+    const st = await api.ttsStatus();
+    const el = $('#neuralStatus');
+    const btn = $('#neuralDownload');
+    const progress = p !== undefined ? p : st.progress;
+    if (st.ready) { el.textContent = 'Голос Джарвиса: нейросеть «Руслан», скачан и работает без интернета.'; btn.hidden = true; }
+    else if (progress !== null && progress !== undefined) { el.textContent = `Скачиваю голос Джарвиса… ${Math.round(progress * 100)} %`; btn.hidden = true; }
+    else { el.textContent = `Голос Джарвиса ещё не скачан (${st.sizeMb} МБ). Пока говорит голос Windows.`; btn.hidden = false; }
+  }
+  $('#neuralDownload').onclick = () => { $('#neuralDownload').hidden = true; api.ttsDownload().then(() => neuralStatus()); };
+  api.onTtsProgress((p) => neuralStatus(p === null ? undefined : p));
+  neuralStatus();
+  let testAudio = null;
+
+  $('#testVoice').onclick = async () => {
+    const phrase = 'Добрый вечер, сэр. Джарвис к вашим услугам.';
+    if (testAudio) { testAudio.pause(); testAudio = null; }
     speechSynthesis.cancel();
+    if (!s.ttsVoice && s.language !== 'en') {
+      const wav = await api.ttsSynth(phrase, s.ttsRate || 1);
+      if (wav) {
+        testAudio = new Audio(URL.createObjectURL(new Blob([wav], { type: 'audio/wav' })));
+        testAudio.preservesPitch = false;
+        testAudio.playbackRate = 0.96;
+        testAudio.play();
+        return;
+      }
+    }
     const u = new SpeechSynthesisUtterance(s.language === 'en' ? 'Good evening, sir. Jarvis at your service.' : 'Добрый вечер, сэр. Джарвис к вашим услугам.');
     const v = speechSynthesis.getVoices().find((x) => x.name === s.ttsVoice)
       || speechSynthesis.getVoices().find((x) => x.lang.startsWith(s.language === 'en' ? 'en' : 'ru'));
