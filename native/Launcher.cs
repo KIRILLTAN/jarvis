@@ -265,7 +265,24 @@ class SetupForm : Form
         }
 
         string zip = Path.Combine(Path.GetTempPath(), "ClaudeIsland-" + tag + ".zip");
-        Download(url, zip, size, tag);
+        for (int attempt = 1; ; attempt++)
+        {
+            try
+            {
+                Download(url, zip, size, tag);
+                long got = new FileInfo(zip).Length;
+                if (size > 0 && got != size) throw new IOException("скачано " + got + " из " + size + " байт");
+                using (ZipArchive test = ZipFile.OpenRead(zip)) { if (test.Entries.Count == 0) throw new IOException("пустой архив"); }
+                break;
+            }
+            catch (Exception ex)
+            {
+                try { File.Delete(zip); } catch { }
+                if (attempt >= 3) throw new Exception("Не удалось скачать обновление: " + ex.Message);
+                Set("Связь оборвалась, пробую ещё раз…", ex.Message, -1);
+                Thread.Sleep(2000);
+            }
+        }
 
         Set("Устанавливаю…", Program.InstallDir, -1);
         KillRunning();
