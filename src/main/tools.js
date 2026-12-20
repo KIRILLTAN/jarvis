@@ -86,7 +86,7 @@ const TOOL_DEFS = [
   },
   {
     name: 'open',
-    description: 'Open a URL, file, folder, or protocol link (e.g. https://…, steam://rungameid/…, ms-settings:…) with the default handler.',
+    description: 'Open an installed app by its name as in the Start menu (e.g. "Steam", "Claude", "Discord"), or a URL, file, folder or protocol link (https://…, ms-settings:…). Launch a game only when the user asked for that game.',
     input_schema: { type: 'object', properties: { target: { type: 'string' } }, required: ['target'], additionalProperties: false },
   },
   {
@@ -242,6 +242,13 @@ class ToolRunner {
 
   async t_open({ target }) {
     this.ui.status('Открываю…', 'open');
+    target = String(target || '').trim();
+    // A plain name ("Steam", "стим", "Claude") is an installed app: look it up in the Start menu.
+    if (target && !/^[a-z][a-z0-9+.-]*:/i.test(target) && !/[\\/]/.test(target) && !/\.[a-z0-9]{2,4}$/i.test(target)) {
+      const apps = require('./apps');
+      const best = await apps.find(target);
+      if (best && best.score >= 60) { await apps.launch(best.app); return `opened app "${best.app.Name}"`; }
+    }
     if (/^[a-z][a-z0-9+.-]*:/i.test(target) && !/^[a-z]:\\/i.test(target)) {
       await shell.openExternal(target);
     } else {

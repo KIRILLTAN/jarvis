@@ -93,3 +93,5 @@ input[type="range"] { accent-color: var(--accent); width: 180px; }
 .bad { color: #e5484d !important; }
 
 .segmented button { white-space: nowrap; }
+.hotkey { cursor: pointer; text-align: center; font-weight: 600; }
+.hotkey.recording { color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }

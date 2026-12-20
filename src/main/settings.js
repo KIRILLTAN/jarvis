@@ -17,6 +17,7 @@ const DEFAULTS = {
   ttsVoice: '',
   ttsRate: 1.05,
   hotkey: 'Control+Shift+Space',
+  hideHotkey: 'F2',
   confirmCommands: true,
   allowPcControl: true,
   autostart: false,

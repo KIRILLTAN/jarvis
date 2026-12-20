@@ -1,0 +1,126 @@
+// Finds installed Windows apps by spoken name ("стим", "клод", "дискорд") and launches them.
+// Source of truth: the Start menu (Get-StartApps), so it covers classic, Store and Steam-game entries.
+const { shell } = require('electron');
+const { spawn } = require('child_process');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { runPowerShell } = require('./tools');
+
+const CACHE_MS = 5 * 60 * 1000;
+let cache = { at: 0, apps: [] };
+
+// Spoken Russian names that don't transliterate to the English app name.
+const ALIASES = {
+  'стим': 'steam', 'стима': 'steam', 'стиме': 'steam',
+  'клод': 'claude', 'клода': 'claude', 'клауд': 'claude', 'клоуд': 'claude',
+  'дискорд': 'discord', 'дс': 'discord',
+  'телеграм': 'telegram', 'телеграмм': 'telegram', 'телега': 'telegram', 'тг': 'telegram',
+  'хром': 'google chrome', 'гугл хром': 'google chrome', 'гугл': 'google chrome', 'браузер': 'google chrome',
+  'эдж': 'microsoft edge', 'едж': 'microsoft edge',
+  'проводник': 'проводник', 'диспетчер задач': 'диспетчер задач', 'диспетчер': 'диспетчер задач',
+  'обс': 'obs studio', 'вс код': 'visual studio code', 'вскод': 'visual studio code', 'код': 'visual studio code',
+  'эпик': 'epic games launcher', 'эпик геймс': 'epic games launcher',
+  'майнкрафт': 'minecraft launcher', 'роблокс': 'roblox', 'блендер': 'blender',
+  'арк рейдерс': 'arc raiders', 'арк': 'arc raiders', 'кс': 'counter-strike', 'кс2': 'counter-strike 2',
+  'музыку': 'яндекс музыка', 'музыка': 'яндекс музыка', 'яндекс музыку': 'яндекс музыка',
+  'юнити': 'unity hub', 'фотошоп': 'photoshop', 'ворд': 'word', 'эксель': 'excel',
+  'настройки': 'настройки', 'параметры': 'параметры', 'калькулятор': 'калькулятор', 'блокнот': 'блокнот',
+};
+
+const TR = { а: 'a', б: 'b', в: 'v', г: 'g', д: 'd', е: 'e', ё: 'e', ж: 'zh', з: 'z', и: 'i', й: 'i', к: 'k', л: 'l', м: 'm', н: 'n', о: 'o', п: 'p', р: 'r', с: 's', т: 't', у: 'u', ф: 'f', х: 'h', ц: 'ts', ч: 'ch', ш: 'sh', щ: 'sh', ъ: '', ы: 'i', ь: '', э: 'e', ю: 'u', я: 'ia' };
+
+// Rough sound-alike key so "стим" ~ "steam", "клод" ~ "claude", "хром" ~ "chrome".
+function phonetic(s) {
+  return String(s).toLowerCase()
+    .replace(/[а-яё]/g, (c) => TR[c] ?? c)
+    .replace(/[^a-z0-9 ]+/g, ' ')
+    .split(/\s+/).filter(Boolean)
+    .map((w) => w
+      .replace(/ch/g, 'h').replace(/ph/g, 'f').replace(/ck/g, 'k').replace(/[cq]/g, 'k').replace(/w/g, 'v').replace(/x/g, 'ks')
+      .replace(/au|ou|ow/g, 'o').replace(/ea|ee|ie|y/g, 'i').replace(/oo/g, 'u')
+      .replace(/(.)\1+/g, '$1')
+      .replace(/(?<=..)e$/, ''))
+    .join(' ');
+}
+
+const plain = (s) => String(s).toLowerCase().replace(/ё/g, 'е').replace(/[^\p{L}\p{N} ]+/gu, ' ').replace(/\s+/g, ' ').trim();
+
+function lev(a, b) {
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i]);
+  for (let j = 1; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++) {
+    for (let j = 1; j <= b.length; j++) d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+  }
+  return d[a.length][b.length];
+}
+
+async function list(force = false) {
+  if (!force && Date.now() - cache.at < CACHE_MS && cache.apps.length) return cache.apps;
+  // Written to a file: the list is ~25 KB and console output gets clipped.
+  const file = path.join(os.tmpdir(), `jarvis-apps-${process.pid}.json`);
+  await runPowerShell(`Get-StartApps | Select-Object Name, AppID | ConvertTo-Json -Compress | Set-Content -LiteralPath '${file}' -Encoding UTF8`);
+  let apps = [];
+  try { apps = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '') || '[]'); } catch { apps = []; }
+  try { fs.unlinkSync(file); } catch { /* ignore */ }
+  if (!Array.isArray(apps)) apps = [apps];
+  apps = apps.filter((a) => a && a.Name && a.AppID && !/uninstall|удал|деинстал|readme|help|справка|documentation|release notes|support center/i.test(a.Name));
+  if (apps.length) cache = { at: Date.now(), apps };
+  return apps;
+}
+
+function score(query, name) {
+  const q = plain(query), n = plain(name);
+  if (!q || !n) return 0;
+  if (q === n) return 100;
+  const qp = phonetic(q), np = phonetic(n);
+  if (qp && qp === np) return 96;
+  const nWords = n.split(' '), npWords = np.split(' ');
+  const extra = Math.max(0, nWords.length - q.split(' ').length);
+  if (n.startsWith(q + ' ') || np.startsWith(qp + ' ')) return 88 - extra * 3;
+  if (nWords.includes(q) || npWords.includes(qp)) return 80 - extra * 3;
+  if (qp.length >= 4 && np.includes(qp)) return 70 - extra * 2;
+  const first = npWords[0] || '';
+  if (qp.length >= 4 && lev(qp, first) <= (qp.length >= 6 ? 2 : 1)) return 66 - extra * 3;
+  return 0;
+}
+
+// Returns { app, score } for the best match, or null.
+async function find(query) {
+  const q = plain(query).replace(/^(приложение|программу|программа|игру|игра|прогу)\s+/, '');
+  if (!q) return null;
+  // Russian case endings: «телегу», «стима», «дискорде» -> try the base form too.
+  const stem = q.length > 3 ? q.replace(/(у|ю|а|я|е|ом|ем|ы)$/, '') : q;
+  const target = ALIASES[q] || ALIASES[stem] || ALIASES[stem + 'а'] || ALIASES[stem + 'я'] || q;
+  const apps = await list();
+  let best = null;
+  for (const a of apps) {
+    const s = Math.max(score(target, a.Name), target !== q ? score(q, a.Name) - 5 : 0);
+    if (s > 0 && (!best || s > best.score || (s === best.score && a.Name.length < best.app.Name.length))) best = { app: a, score: s };
+  }
+  return best;
+}
+
+function launch(app) {
+  const id = app.AppID;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(id)) return shell.openExternal(id);
+  spawn('explorer.exe', [`shell:AppsFolder\\${id}`], { detached: true, stdio: 'ignore' }).unref();
+  return Promise.resolve();
+}
+
+// "открой стим", "запусти, пожалуйста, дискорд" -> launches it locally. Returns the app name, or null.
+const OPEN_RE = /^(?:(?:эй|ну|слушай)\s+)?(?:пожалуйста\s+)?(?:открой|открыть|запусти|запустить|включи|включить|откройте|запустите|зайди в|open|launch|start|run)\s+(?:пожалуйста\s+)?(.+?)(?:\s+пожалуйста)?[.!?]*$/i;
+
+async function openFromCommand(text) {
+  const s = String(text).replace(/^\s*(джарвис|jarvis)[\s,]*/i, '').replace(/[,]/g, ' ').replace(/\s+/g, ' ').trim();
+  const m = s.match(OPEN_RE);
+  if (!m) return null;
+  const what = m[1].trim();
+  if (/\b(сайт|страниц|ссылк|видео|папк|файл|вкладк|http|www|\.ru|\.com)\b/i.test(what) || what.split(/\s+/).length > 4) return null;
+  const best = await find(what);
+  if (!best || best.score < 66) return null;
+  await launch(best.app);
+  return best.app.Name;
+}
+
+module.exports = { list, find, launch, openFromCommand, phonetic, score };

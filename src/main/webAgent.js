@@ -19,7 +19,7 @@ const INSTRUCTIONS = `Ты — Джарвис, голосовой ИИ-помо�
 (тут подробности в Markdown: заголовки, таблицы, списки)
 @@end
 3. Программа умеет делать действия на ПК. Чтобы сделать действие, напиши отдельной строкой (без кавычек и без блоков кода):
-@@open <ссылка, программа или путь> — открыть сайт/программу/папку (например @@open https://youtube.com или @@open steam://rungameid/1808500)
+@@open <название программы, ссылка или путь> — открыть программу, сайт или папку. Для программ пиши просто название, как в меню «Пуск»: @@open Steam, @@open Claude, @@open Discord. Для сайтов — ссылку: @@open https://youtube.com. Игру запускай по её названию (@@open ARC Raiders), только если я прямо попросил игру
 @@keys <сочетание> — нажать клавиши в активном окне (например @@keys ctrl+shift+esc, @@keys volumeup, @@keys w 1500 — держать W 1,5 секунды)
 @@type <текст> — напечатать текст в активное окно
 @@focus <часть названия окна или процесса> — переключиться на окно
@@ -165,10 +165,10 @@ class WebAgent extends EventEmitter {
         const ok = await this.exec("!!document.querySelector('textarea.AliceInput-Textarea')").catch(() => false);
         if (ok) return true;
         const cap = await this.exec('/captcha/i.test(location.href)').catch(() => false);
-        if (cap) { this.emit('status', { text: 'Яндекс просит подтвердить, что ты не робот', icon: 'tool' }); w.show(); }
+        if (cap) { this.emit('status', { text: 'Нужно подтвердить, что ты не робот, — открыл окно', icon: 'tool' }); w.show(); }
         await sleep(500);
       }
-      throw new Error('Не удалось открыть чат Алисы. Проверь интернет.');
+      throw new Error('Джарвис не может подключиться к интернету. Проверь связь.');
     })();
     return this.ready;
   }
@@ -206,12 +206,13 @@ class WebAgent extends EventEmitter {
       return true;
     })()`;
     const ok = await this.exec(js);
-    if (!ok) throw new Error('Поле ввода Алисы не найдено');
+    if (!ok) throw new Error('Не получилось отправить запрос. Попробуй ещё раз.');
   }
 
   // Waits for Alice's next answer, emitting the spoken part as it streams.
   async readAnswer(prevCount) {
     let lastMd = '';
+    this.searchingShown = false;
     this.lastEmitted = '';
     let stableSince = Date.now();
     const start = Date.now();
@@ -220,12 +221,12 @@ class WebAgent extends EventEmitter {
       await sleep(350);
       const r = await this.exec(EXTRACT).catch(() => null);
       if (!r) continue;
-      if (r.captcha) { this.window().show(); this.emit('status', { text: 'Подтверди капчу в окне Алисы', icon: 'tool' }); continue; }
+      if (r.captcha) { this.window().show(); this.emit('status', { text: 'Подтверди капчу в открывшемся окне', icon: 'tool' }); continue; }
       const started = r.count > prevCount && !r.isUser;
       if (!started || !r.md) {
-        if (!started && Date.now() - start > 60000) throw new Error('Алиса не ответила. Попробуй ещё раз.');
-        if (started && Date.now() - start > 240000) throw new Error('Алиса думает слишком долго. Попробуй ещё раз.');
-        if (started) this.emit('status', { text: 'Алиса ищет и думает…', icon: 'search' });
+        if (!started && Date.now() - start > 60000) throw new Error('Не получилось получить ответ. Попробуй ещё раз.');
+        if (started && Date.now() - start > 240000) throw new Error('Слишком долго думаю, сэр. Попробуй ещё раз.');
+        if (started && !this.searchingShown) { this.searchingShown = true; this.emit('status', { text: 'Джарвис ищет и думает…', icon: 'search' }); }
         continue;
       }
       if (r.md !== lastMd) {
@@ -245,7 +246,7 @@ class WebAgent extends EventEmitter {
     this.busy = true;
     this.cancelled = false;
     try {
-      this.emit('status', { text: 'Открываю Алису…', icon: 'think' });
+      this.emit('status', { text: 'Джарвис думает…', icon: 'think' });
       if (Date.now() - this.lastActivity > IDLE_RESET_MS) this.fresh = true;
       if (this.fresh || !this.ready) {
         await this.load(URL_HOME);
@@ -267,7 +268,7 @@ class WebAgent extends EventEmitter {
       let finalText = '';
       for (let round = 0; round < MAX_ROUNDS; round++) {
         const before = await this.exec("document.querySelectorAll('.AliceChat-Message').length").catch(() => 0);
-        this.emit('status', { text: round ? 'Продолжаю…' : 'Алиса думает…', icon: 'search' });
+        this.emit('status', { text: round ? 'Джарвис продолжает…' : 'Джарвис думает…', icon: 'search' });
         await this.send(message);
         const md = await this.readAnswer(before);
         const { text, actions } = parseReply(md);
@@ -307,6 +308,7 @@ class WebAgent extends EventEmitter {
         await t.run('close_panel', {});
         return '';
       case 'open':
+      case 'app':
         await t.run('open', { target: arg.replace(/^<|>$/g, '') });
         return '';
       case 'keys': {
@@ -326,7 +328,7 @@ class WebAgent extends EventEmitter {
       case 'windows':
         return await t.run('windows', { action: 'list' });
       case 'run':
-        return await t.run('run_powershell', { command: arg, explanation: 'Алиса хочет выполнить команду' });
+        return await t.run('run_powershell', { command: arg, explanation: 'Джарвис хочет выполнить команду' });
       case 'timer': {
         const m = arg.match(/^(\d+)\s*(.*)$/);
         if (m) await t.run('set_timer', { seconds: Number(m[1]), message: m[2] || 'Таймер' });

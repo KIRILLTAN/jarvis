@@ -76,6 +76,7 @@
   // ── hit testing so clicks pass through everywhere except our UI ──
   let interactive = false;
   document.addEventListener('mousemove', (e) => {
+    if (document.body.classList.contains('stowed')) return;
     const inside = !!e.target.closest('#island, .panel');
     if (inside !== interactive) {
       interactive = inside;
@@ -280,6 +281,7 @@
   const NOTIFY_ICONS = { info: 'ℹ️', error: '⚠️', update: '⬆️', timer: '⏰', 'timer-set': '⏱️', model: '🎙️' };
 
   function notify(n) {
+    if (window.__setStowed && (n.kind === 'timer' || n.kind === 'update')) window.__setStowed(false);
     if (n.kind === 'timer-set' && n.seconds) {
       timers.push({ end: Date.now() + n.seconds * 1000, text: n.text });
       if (view === 'idle') setView('idle');
@@ -349,9 +351,34 @@
   api.onNotify(notify);
   api.onPanelShow((p) => window.Panels.show(p));
   api.onPanelClose(({ id }) => window.Panels.close(id));
+  // ── hide / show (F2 by default) ───────────────────────────
+  let stowed = false;
+  function setStowed(on) {
+    if (on === stowed) return;
+    stowed = on;
+    const b = document.body;
+    b.classList.remove('stow-in', 'stow-out');
+    void b.offsetWidth; // restart the animation
+    b.classList.add(on ? 'stow-out' : 'stow-in');
+    b.classList.toggle('stowed', on);
+    window.Sounds.play(on ? 'stow' : 'unstow');
+    if (on) {
+      if (view === 'input') closeInput();
+      if (interactive) { interactive = false; api.setInteractive(false); }
+      el.classList.remove('hover-idle');
+    }
+  }
+  window.__setStowed = setStowed;
+  // Once the drop-in finishes, release the animation so squish/shake transforms work again.
+  el.addEventListener('animationend', (e) => {
+    if (e.animationName === 'stowIn') document.body.classList.remove('stow-in');
+  });
+
   api.onCommand((c) => {
-    if (c.type === 'toggle-input') view === 'input' ? closeInput() : openInput();
-    if (c.type === 'open-input') openInput();
+    if (c.type === 'toggle-hidden') { setStowed(!stowed); return; }
+    if (c.type === 'show') { setStowed(false); return; }
+    if (c.type === 'toggle-input') { setStowed(false); view === 'input' ? closeInput() : openInput(); }
+    if (c.type === 'open-input') { setStowed(false); openInput(); }
   });
 
   // ── voice wiring ─────────────────────────────────────────
@@ -360,6 +387,7 @@
     micDot.className = 'dot mic-dot ' + ({ sleep: 'on', awake: 'on', busy: 'on', loading: 'loading', off: '' }[e.detail] || '');
   });
   Voice.addEventListener('wake', () => {
+    if (window.__setStowed) window.__setStowed(false);
     if (view === 'confirm' || view === 'input') return;
     TTS.stop();
     if (busy) api.cancel();

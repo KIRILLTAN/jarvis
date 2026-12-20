@@ -418,3 +418,38 @@ html, body {
 .panel-body tbody tr:nth-child(even) td { background: var(--panel-code); }
 .panel-body strong { font-weight: 650; }
 .panel-body img { max-width: 100%; border-radius: 10px; }
+
+
+/* ───────────────────── Hide / show (F2) ─────────────────────
+   Out: a small "breath in", then the island folds into a thin line and slides up under the screen edge.
+   In: it drops back down with a soft overshoot. Panels follow with a short delay. */
+@keyframes stowOut {
+  0%   { transform: none; opacity: 1; filter: none; }
+  22%  { transform: scale(1.045); opacity: 1; filter: none; }
+  100% { transform: translateY(-170%) scaleX(0.22) scaleY(0.3); opacity: 0; filter: blur(7px); }
+}
+@keyframes stowIn {
+  0%   { transform: translateY(-170%) scaleX(0.22) scaleY(0.3); opacity: 0; filter: blur(7px); }
+  55%  { transform: translateY(6%) scaleX(1.035) scaleY(1.02); opacity: 1; filter: none; }
+  78%  { transform: translateY(-1.5%) scale(0.995); }
+  100% { transform: none; opacity: 1; filter: none; }
+}
+@keyframes panelsOut {
+  0%   { transform: none; opacity: 1; filter: none; }
+  100% { transform: translateY(-48px) scale(0.9); opacity: 0; filter: blur(10px); }
+}
+@keyframes panelsIn {
+  0%   { transform: translateY(-48px) scale(0.9); opacity: 0; filter: blur(10px); }
+  65%  { transform: translateY(3px) scale(1.01); opacity: 1; filter: none; }
+  100% { transform: none; opacity: 1; filter: none; }
+}
+body.stow-out #island { animation: stowOut 560ms cubic-bezier(.55, 0, .3, 1) forwards; }
+body.stow-out #panels { animation: panelsOut 420ms cubic-bezier(.4, 0, .6, 1) forwards; }
+body.stow-in #island { animation: stowIn 640ms cubic-bezier(.2, .9, .25, 1) both; }
+body.stow-in #panels { animation: panelsIn 560ms cubic-bezier(.2, .9, .25, 1) 90ms both; }
+body.stowed #island, body.stowed #panels { pointer-events: none; }
+#island, #panels { transform-origin: 50% 0; }
+@media (prefers-reduced-motion: reduce) {
+  body.stow-out #island, body.stow-out #panels { animation-duration: 1ms; }
+  body.stow-in #island, body.stow-in #panels { animation-duration: 1ms; }
+}

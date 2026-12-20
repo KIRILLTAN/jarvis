@@ -24,6 +24,41 @@
   function applyProvider(p) {
     document.querySelectorAll('.claude-only').forEach((el) => { el.style.display = p === 'claude' ? '' : 'none'; });
   }
+  // Records a key combination into an Electron accelerator ("Control+Shift+Space", "F2").
+  const KEYNAMES = { ' ': 'Space', ArrowUp: 'Up', ArrowDown: 'Down', ArrowLeft: 'Left', ArrowRight: 'Right', Escape: 'Esc', '+': 'Plus' };
+  function accelerator(e) {
+    const mods = [];
+    if (e.ctrlKey) mods.push('Control');
+    if (e.altKey) mods.push('Alt');
+    if (e.shiftKey) mods.push('Shift');
+    if (e.metaKey) mods.push('Super');
+    if (['Control', 'Alt', 'Shift', 'Meta'].includes(e.key)) return null;
+    let key = KEYNAMES[e.key] || e.key;
+    if (/^Key[A-Z]$/.test(e.code)) key = e.code.slice(3);
+    else if (/^Digit\d$/.test(e.code)) key = e.code.slice(5);
+    else if (/^Numpad\d$/.test(e.code)) key = 'num' + e.code.slice(6);
+    else if (key.length === 1) key = key.toUpperCase();
+    const fkey = /^F\d{1,2}$/.test(key);
+    if (!mods.length && !fkey && !['Insert', 'Pause', 'ScrollLock', 'Home', 'End', 'PageUp', 'PageDown'].includes(key)) return null;
+    return [...mods, key].join('+');
+  }
+  function bindHotkey(el, key) {
+    el.value = s[key] || '';
+    el.onfocus = () => { el.dataset.prev = el.value; el.value = 'Нажми клавиши…'; el.classList.add('recording'); api.suspendHotkeys(true); };
+    el.onblur = () => { if (el.classList.contains('recording')) el.value = el.dataset.prev || ''; el.classList.remove('recording'); api.suspendHotkeys(false); };
+    el.onkeydown = (e) => {
+      e.preventDefault();
+      if (e.key === 'Escape') { el.blur(); return; }
+      if (e.key === 'Backspace' || e.key === 'Delete') { el.classList.remove('recording'); el.value = ''; save({ [key]: '' }); el.blur(); return; }
+      const acc = accelerator(e);
+      if (!acc) return;
+      el.classList.remove('recording');
+      el.value = acc;
+      save({ [key]: acc });
+      el.blur();
+    };
+  }
+
   function bind() {
     document.querySelectorAll('[data-key]').forEach((el) => {
       const key = el.dataset.key;
@@ -37,6 +72,7 @@
         });
         return;
       }
+      if (el.classList.contains('hotkey')) { bindHotkey(el, key); return; }
       if (el.type === 'checkbox') {
         el.checked = !!s[key];
         el.onchange = () => save({ [key]: el.checked });

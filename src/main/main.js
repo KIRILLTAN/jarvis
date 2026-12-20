@@ -8,6 +8,7 @@ const { pathToFileURL } = require('url');
 const { Settings } = require('./settings');
 const { Agent } = require('./agent');
 const { WebAgent } = require('./webAgent');
+const apps = require('./apps');
 const { ToolRunner, runHelper } = require('./tools');
 const voiceModel = require('./voiceModel');
 const updater = require('./updater');
@@ -156,10 +157,16 @@ function openSettings(section) {
 function registerHotkey() {
   globalShortcut.unregisterAll();
   const key = settings.get('hotkey');
-  if (!key) return;
-  try {
-    globalShortcut.register(key, () => send('island:command', { type: 'toggle-input' }));
-  } catch { /* invalid accelerator */ }
+  const hideKey = settings.get('hideHotkey');
+  const failed = [];
+  if (key) {
+    try { if (!globalShortcut.register(key, () => send('island:command', { type: 'toggle-input' }))) failed.push(key); } catch { failed.push(key); }
+  }
+  if (hideKey && hideKey !== key) {
+    try { if (!globalShortcut.register(hideKey, () => send('island:command', { type: 'toggle-hidden' }))) failed.push(hideKey); } catch { failed.push(hideKey); }
+  }
+  // Another program may already own the key: tell the user instead of silently doing nothing.
+  if (failed.length) setTimeout(() => send('island:notify', { kind: 'error', text: `Клавиша ${failed.join(', ')} занята другой программой` }), 2500);
 }
 
 function createTray() {
@@ -168,8 +175,9 @@ function createTray() {
   tray.setToolTip('Джарвис');
   const menu = Menu.buildFromTemplate([
     { label: 'Спросить Джарвиса…', click: () => send('island:command', { type: 'open-input' }) },
+    { label: 'Скрыть / показать островок', click: () => send('island:command', { type: 'toggle-hidden' }) },
     { label: 'Новый диалог', click: () => agent().reset() },
-    { label: 'Показать окно Алисы', click: () => webAgent.show() },
+    { label: 'Окно нейросети (Алиса)', click: () => webAgent.show() },
     { label: 'Закрыть все панели', click: () => send('panel:close', { id: null }) },
     { type: 'separator' },
     { label: 'Настройки', click: () => openSettings() },
@@ -258,9 +266,18 @@ function setupIpc() {
     island.setSkipTaskbar(true);
     if (on) { island.focus(); island.webContents.focus(); } else island.blur();
   });
-  ipcMain.on('agent:ask', (_e, { text, source }) => agent().ask(text, { source }));
+  ipcMain.on('agent:ask', async (_e, { text, source }) => {
+    // "открой стим" and the like: launch the installed app right away, no need to ask the brain.
+    try {
+      const name = await apps.openFromCommand(text);
+      if (name) { send('agent:event', { type: 'done', text: `Открываю ${name}, сэр.`, source }); return; }
+    } catch (e) { console.error('apps', e); }
+    agent().ask(text, { source });
+  });
   ipcMain.on('agent:cancel', () => agent().cancel());
   ipcMain.on('alice:show', () => webAgent.show());
+  // While the settings page records a new key, global shortcuts would swallow it: pause them.
+  ipcMain.on('hotkeys:suspend', (_e, on) => { if (on) globalShortcut.unregisterAll(); else registerHotkey(); });
   ipcMain.on('agent:reset', () => agent().reset());
   ipcMain.on('confirm:reply', (_e, { id, ok }) => {
     const r = pendingConfirms.get(id);
@@ -351,6 +368,7 @@ app.whenReady().then(() => {
   screen.on('display-removed', () => island && island.setBounds(islandBounds()));
 
   if (process.env.ISLAND_SELFTEST) { selfTest(process.env.ISLAND_SELFTEST); return; }
+  setTimeout(() => apps.list().catch(() => {}), 4000); // warm the app list so «открой стим» is instant
   if (process.env.ISLAND_QUIT_TEST) { // checks that quitting with the Alice window open really ends the process
     setTimeout(() => { webAgent.window(); setTimeout(() => app.quit(), 2000); }, 2000);
   }
@@ -406,8 +424,23 @@ async function selfTest(dir) {
   await js("(() => { const i=document.querySelector('#island'); i.dataset.view='answer'; document.querySelector('.answer-text').textContent='Собрал сбалансированный сет под рейды в соло, он на экране. Если играешь в отряде, скажи, подберу вариант под команду.'; i.style.setProperty('--w','500px'); i.style.setProperty('--h','124px'); i.style.setProperty('--r','34px'); })()");
   await wait(1600);
   await shot(island, '7-answer-panel');
-  openSettings('voice');
+  // F2 hide: capture mid-animation and the end state, then the drop-in.
+  send('island:command', { type: 'toggle-hidden' });
+  await wait(250); log.push('island ' + await js("(() => { const c = getComputedStyle(document.getElementById('island')); return c.transform + ' op=' + c.opacity + ' ' + c.filter; })()")); await shot(island, '7a-hide-mid');
+  await wait(700); await shot(island, '7b-hidden');
+  send('island:command', { type: 'toggle-hidden' });
+  await wait(200); log.push('island ' + await js("(() => { const c = getComputedStyle(document.getElementById('island')); return c.transform + ' op=' + c.opacity + ' ' + c.filter; })()")); await shot(island, '7c-show-mid');
+  await wait(900); await shot(island, '7d-shown');
+  const ask = await new Promise((resolve) => {
+    const apps = require('./apps');
+    apps.find('стим').then((b) => resolve(b ? b.app.Name : 'none')).catch((e) => resolve('err ' + e.message));
+  });
+  log.push('find стим -> ' + ask);
+  openSettings('control');
   await wait(2500);
+  await shot(settingsWin, '8a-settings-pc');
+  settingsWin.webContents.send('settings:section', 'voice');
+  await wait(800);
   await shot(settingsWin, '8-settings-voice');
   settingsWin.webContents.send('settings:section', 'account');
   await wait(800);
