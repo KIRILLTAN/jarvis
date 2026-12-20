@@ -17,7 +17,6 @@
   "dependencies": {
     "@anthropic-ai/sdk": "^1.23.0",
     "adm-zip": "^0.6.1",
-    "tar": "^7.4.3",
     "vosk-browser": "^0.0.8",
     "marked": "^15.0.0"
   },

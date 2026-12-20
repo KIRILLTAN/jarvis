@@ -193,6 +193,9 @@
 
   (async () => {
     s = await api.getSettings();
+    const applyTheme = (t) => document.documentElement.style.setProperty('--accent', s.useAccent === false ? '#0a84ff' : t.accent);
+    applyTheme(await api.getTheme());
+    api.onTheme && api.onTheme(applyTheme);
     const info = await api.appInfo();
     $('#version').textContent = `v${info.version}`;
     $('#repo').textContent = `github.com/${info.repo}`;

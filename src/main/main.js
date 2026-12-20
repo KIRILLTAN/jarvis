@@ -248,7 +248,7 @@ function setupIpc() {
     const file = await voiceModel.ensure(lang, (p) => {
       for (const w of BrowserWindow.getAllWindows()) w.webContents.send('voice:model-progress', { lang, progress: p });
     });
-    return `app://models/${encodeURIComponent(path.basename(file))}`;
+    return `app://bundle/__models/${encodeURIComponent(path.basename(file))}`;
   });
   ipcMain.handle('voice:model-ready', (_e, lang) => voiceModel.isReady(lang));
   ipcMain.handle('memory:list', () => memory.list());
@@ -279,11 +279,11 @@ function setupProtocol() {
   protocol.handle('app', (req) => {
     const url = new URL(req.url);
     const rel = decodeURIComponent(url.pathname).replace(/^\/+/, '');
-    let base;
-    if (url.host === 'bundle') base = ROOT;
-    else if (url.host === 'models') base = path.join(app.getPath('userData'), 'models');
-    else return new Response('not found', { status: 404 });
-    const file = path.normalize(path.join(base, rel));
+    if (url.host !== 'bundle') return new Response('not found', { status: 404 });
+    // Speech models live in userData but are served same-origin so the Vosk worker can fetch them.
+    const isModel = rel.startsWith('__models/');
+    const base = isModel ? path.join(app.getPath('userData'), 'models') : ROOT;
+    const file = path.normalize(path.join(base, isModel ? rel.slice('__models/'.length) : rel));
     if (!file.startsWith(path.normalize(base))) return new Response('forbidden', { status: 403 });
     return net.fetch(pathToFileURL(file).toString());
   });
@@ -324,9 +324,59 @@ app.whenReady().then(() => {
   screen.on('display-added', () => island && island.setBounds(islandBounds()));
   screen.on('display-removed', () => island && island.setBounds(islandBounds()));
 
+  if (process.env.ISLAND_SELFTEST) { selfTest(process.env.ISLAND_SELFTEST); return; }
   if (!settings.getApiKey()) setTimeout(() => openSettings('account'), 1200);
   if (settings.get('checkUpdates')) setTimeout(() => checkUpdates(false), 8000);
 });
+
+// Developer self-test: walks the island through its states and saves screenshots to `dir`.
+async function selfTest(dir) {
+  const fsp = require('fs/promises');
+  await fsp.mkdir(dir, { recursive: true });
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const shot = async (win, name) => {
+    const img = await win.webContents.capturePage();
+    await fsp.writeFile(path.join(dir, name + '.png'), img.toPNG());
+  };
+  const js = (code) => island.webContents.executeJavaScript(code);
+  const log = [];
+  island.webContents.on('console-message', (_e, level, message) => log.push(`[${level}] ${message}`));
+  await wait(3000);
+  await shot(island, '1-idle');
+  send('island:notify', { kind: 'info', text: 'Скажи «Claude» или нажми на островок' });
+  await wait(900);
+  await shot(island, '2-notify');
+  send('island:command', { type: 'open-input' });
+  await wait(900);
+  await js("document.getElementById('prompt').value='Собери лучший сет для Arc Raiders'");
+  await shot(island, '3-input');
+  await js("document.getElementById('prompt').value=''");
+  send('island:command', { type: 'toggle-input' });
+  await js("document.querySelector('#island').dataset.view='listening'; document.querySelector('.transcript .text').textContent='клод собери лучший сет'; document.querySelector('.transcript').classList.add('has-text')");
+  await wait(900);
+  await shot(island, '4-listening');
+  await js("(() => { const i=document.querySelector('#island'); i.dataset.view='thinking'; i.style.setProperty('--w','420px'); i.style.setProperty('--h','60px'); i.style.setProperty('--r','30px'); document.querySelector('.question').textContent='Собери лучший сет для Arc Raiders'; document.querySelector('.status').textContent='Ищу: arc raiders best loadout'; })()");
+  await wait(900);
+  await shot(island, '5-thinking');
+  send('agent:event', { type: 'confirm', id: 999, title: 'Проверить свободное место на дисках', detail: 'Get-PSDrive -PSProvider FileSystem | Select Name,Used,Free' });
+  await wait(900);
+  await shot(island, '6-confirm');
+  send('panel:show', {
+    id: 'demo', icon: '🎯', title: 'Arc Raiders — пример панели', size: 'normal',
+    markdown: '## Основное оружие\n| Слот | Предмет | Зачем |\n|---|---|---|\n| Основное | Пример A | Дальний бой |\n| Вторичное | Пример B | Ближний бой |\n\n### Советы\n- Пункт **один**\n- Пункт два с `кодом`\n\n> Демонстрация вёрстки панели.',
+  });
+  await js("(() => { const i=document.querySelector('#island'); i.dataset.view='answer'; document.querySelector('.answer-text').textContent='Собрал сбалансированный сет под рейды в соло, он на экране. Если играешь в отряде, скажи, подберу вариант под команду.'; i.style.setProperty('--w','500px'); i.style.setProperty('--h','124px'); i.style.setProperty('--r','34px'); })()");
+  await wait(1600);
+  await shot(island, '7-answer-panel');
+  openSettings('voice');
+  await wait(2500);
+  await shot(settingsWin, '8-settings-voice');
+  settingsWin.webContents.send('settings:section', 'account');
+  await wait(800);
+  await shot(settingsWin, '9-settings-account');
+  await fsp.writeFile(path.join(dir, 'console.txt'), log.join('\n'));
+  app.exit(0);
+}
 
 app.on('second-instance', () => send('island:command', { type: 'open-input' }));
 app.on('will-quit', () => globalShortcut.unregisterAll());

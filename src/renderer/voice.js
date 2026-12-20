@@ -139,7 +139,7 @@
       this.emit('wake', { manual });
       clearTimeout(this.awakeTimer);
       this.awakeTimer = setTimeout(() => {
-        if (this.state === 'awake') { this.setState('sleep'); this.emit('timeout'); }
+        if (this.state === 'awake') { this.idle(); this.emit('timeout'); }
       }, 9000);
     }
 
@@ -153,7 +153,7 @@
         this.emit('partial', m.hit ? m.rest : text);
         clearTimeout(this.awakeTimer);
         this.awakeTimer = setTimeout(() => {
-          if (this.state === 'awake') { this.setState('sleep'); this.emit('timeout'); }
+          if (this.state === 'awake') { this.idle(); this.emit('timeout'); }
         }, 6000);
       } else if (this.state === 'busy') {
         // Saying the wake word while Claude talks interrupts it.
@@ -191,6 +191,8 @@
 
     // Called when Claude finished (and stopped speaking): back to wake-word mode.
     idle() {
+      clearTimeout(this.awakeTimer);
+      if (this.stream && !this.cfg.wakeEnabled) { this.stop(); return; }
       if (this.stream) this.setState('sleep');
       else this.setState('off');
     }
