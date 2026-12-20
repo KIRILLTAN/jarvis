@@ -13,6 +13,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Net;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Web.Script.Serialization;
@@ -33,6 +34,8 @@ static class Program
     public const string ExeName = "Jarvis.exe";
     public const string SetupName = "JarvisSetup.exe";
     public const string RegKey = @"Software\Jarvis";
+    public const string AppUserModelId = "com.kirilltan.jarvis"; // same id the app sets: Start menu, taskbar and notifications match
+    public const string AppPathsKey = @"Software\Microsoft\Windows\CurrentVersion\App Paths\Jarvis.exe";
     public const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\Jarvis";
     // Pre-2.0 name of the app, cleaned up after the first Jarvis install.
     public const string OldAppName = "Claude Island";
@@ -362,6 +365,8 @@ class SetupForm : Form
         {
             CopySelf();
             RemoveOldClaudeIsland();
+            Shortcuts(appExe);       // keep Windows registration fresh on every launch
+            RegisterUninstall(tag);
             Launch(appExe, "Установлена последняя версия " + tag);
             return;
         }
@@ -546,24 +551,44 @@ class SetupForm : Form
         st.InvokeMember("Save", BindingFlags.InvokeMethod, null, sc, null);
     }
 
+    // Pre-2.0.1 Start menu folder (Programs\Jarvis\Jarvis.lnk); now a single "Джарвис" entry at the top level.
     static string StartMenuDir
     {
         get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), Program.AppName); }
     }
 
-    void Shortcuts(string appExe)
+    static string StartMenuLink
     {
-        try
-        {
-            Directory.CreateDirectory(StartMenuDir);
-            CreateShortcut(Path.Combine(StartMenuDir, Program.AppName + ".lnk"), appExe, "", "Джарвис — голосовой ИИ-ассистент");
-            CreateShortcut(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), Program.AppName + ".lnk"), appExe, "", "Джарвис — голосовой ИИ-ассистент");
-        }
-        catch { }
+        get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), Program.DisplayName + ".lnk"); }
     }
 
+    static string DesktopLink
+    {
+        get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), Program.DisplayName + ".lnk"); }
+    }
+
+    void Shortcuts(string appExe)
+    {
+        const string desc = "Джарвис — голосовой ИИ-ассистент";
+        try { TryDelete(StartMenuDir); } catch { }
+        try { File.Delete(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), Program.AppName + ".lnk")); } catch { }
+        try { AppLink.Create(StartMenuLink, appExe, desc, Program.AppUserModelId); }
+        catch { try { CreateShortcut(StartMenuLink, appExe, "", desc); } catch { } }
+        try { AppLink.Create(DesktopLink, appExe, desc, Program.AppUserModelId); }
+        catch { try { CreateShortcut(DesktopLink, appExe, "", desc); } catch { } }
+    }
+
+    static long DirSizeKb(string dir)
+    {
+        long total = 0;
+        try { foreach (string f in Directory.GetFiles(dir, "*", SearchOption.AllDirectories)) total += new FileInfo(f).Length; } catch { }
+        return total / 1024;
+    }
+
+    // Shows up in Settings → Apps (uninstall, version, size), in Win+R / Start search as "jarvis".
     void RegisterUninstall(string tag)
     {
+        string appExe = Path.Combine(Program.InstallDir, Program.ExeName);
         try
         {
             using (RegistryKey k = Registry.CurrentUser.CreateSubKey(Program.UninstallKey))
@@ -572,12 +597,27 @@ class SetupForm : Form
                 k.SetValue("DisplayName", Program.DisplayName + " (Jarvis)");
                 k.SetValue("DisplayVersion", tag.TrimStart('v'));
                 k.SetValue("Publisher", "KIRILLTAN");
-                k.SetValue("DisplayIcon", Path.Combine(Program.InstallDir, Program.ExeName));
+                k.SetValue("DisplayIcon", appExe + ",0");
                 k.SetValue("InstallLocation", Program.InstallDir);
+                k.SetValue("InstallDate", DateTime.Now.ToString("yyyyMMdd"));
+                k.SetValue("EstimatedSize", (int)Math.Min(int.MaxValue, DirSizeKb(Program.InstallDir)), RegistryValueKind.DWord);
+                k.SetValue("Comments", "Голосовой ИИ-ассистент в стиле Dynamic Island");
                 k.SetValue("UninstallString", "\"" + setup + "\" --uninstall");
+                k.SetValue("QuietUninstallString", "\"" + setup + "\" --uninstall --silent");
                 k.SetValue("URLInfoAbout", "https://github.com/" + Program.Repo);
-                k.SetValue("NoModify", 1);
-                k.SetValue("NoRepair", 1);
+                k.SetValue("HelpLink", "https://github.com/" + Program.Repo);
+                k.SetValue("URLUpdateInfo", "https://github.com/" + Program.Repo + "/releases");
+                k.SetValue("NoModify", 1, RegistryValueKind.DWord);
+                k.SetValue("NoRepair", 1, RegistryValueKind.DWord);
+            }
+        }
+        catch { }
+        try
+        {
+            using (RegistryKey k = Registry.CurrentUser.CreateSubKey(Program.AppPathsKey))
+            {
+                k.SetValue("", appExe);
+                k.SetValue("Path", Program.InstallDir);
             }
         }
         catch { }
@@ -606,7 +646,10 @@ class SetupForm : Form
         KillRunning();
         TryDelete(Program.InstallDir);
         TryDelete(StartMenuDir);
+        try { File.Delete(StartMenuLink); } catch { }
+        try { File.Delete(DesktopLink); } catch { }
         try { File.Delete(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), Program.AppName + ".lnk")); } catch { }
+        try { Registry.CurrentUser.DeleteSubKeyTree(Program.AppPathsKey, false); } catch { }
         try { Registry.CurrentUser.DeleteSubKeyTree(Program.UninstallKey, false); } catch { }
         try { Registry.CurrentUser.DeleteSubKeyTree(Program.RegKey, false); } catch { }
         try
@@ -623,5 +666,72 @@ class SetupForm : Form
         Set("Джарвис удалён", "Спасибо, что попробовал!", 1);
         Thread.Sleep(1600);
         Ui(delegate { Close(); });
+    }
+}
+
+// Shortcut with System.AppUserModel.ID, so Windows treats it as the app's own Start menu entry
+// (taskbar grouping, pinning and notifications are attributed to "Джарвис").
+static class AppLink
+{
+    [ComImport, Guid("00021401-0000-0000-C000-000000000046")]
+    class CShellLink { }
+
+    [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("000214F9-0000-0000-C000-000000000046")]
+    interface IShellLinkW
+    {
+        void GetPath([Out, MarshalAs(UnmanagedType.LPWStr)] System.Text.StringBuilder f, int cch, IntPtr fd, uint flags);
+        void GetIDList(out IntPtr ppidl);
+        void SetIDList(IntPtr pidl);
+        void GetDescription([Out, MarshalAs(UnmanagedType.LPWStr)] System.Text.StringBuilder s, int cch);
+        void SetDescription([MarshalAs(UnmanagedType.LPWStr)] string s);
+        void GetWorkingDirectory([Out, MarshalAs(UnmanagedType.LPWStr)] System.Text.StringBuilder s, int cch);
+        void SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string s);
+        void GetArguments([Out, MarshalAs(UnmanagedType.LPWStr)] System.Text.StringBuilder s, int cch);
+        void SetArguments([MarshalAs(UnmanagedType.LPWStr)] string s);
+        void GetHotkey(out short k);
+        void SetHotkey(short k);
+        void GetShowCmd(out int c);
+        void SetShowCmd(int c);
+        void GetIconLocation([Out, MarshalAs(UnmanagedType.LPWStr)] System.Text.StringBuilder s, int cch, out int i);
+        void SetIconLocation([MarshalAs(UnmanagedType.LPWStr)] string s, int i);
+        void SetRelativePath([MarshalAs(UnmanagedType.LPWStr)] string s, uint r);
+        void Resolve(IntPtr hwnd, uint flags);
+        void SetPath([MarshalAs(UnmanagedType.LPWStr)] string s);
+    }
+
+    [StructLayout(LayoutKind.Sequential, Pack = 4)]
+    struct PropertyKey { public Guid fmtid; public uint pid; }
+
+    [StructLayout(LayoutKind.Explicit)]
+    struct PropVariant
+    {
+        [FieldOffset(0)] public ushort vt;
+        [FieldOffset(8)] public IntPtr p;
+    }
+
+    [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99")]
+    interface IPropertyStore
+    {
+        void GetCount(out uint c);
+        void GetAt(uint i, out PropertyKey k);
+        void GetValue(ref PropertyKey k, out PropVariant v);
+        void SetValue(ref PropertyKey k, ref PropVariant v);
+        void Commit();
+    }
+
+    public static void Create(string lnk, string target, string desc, string appId)
+    {
+        IShellLinkW link = (IShellLinkW)new CShellLink();
+        link.SetPath(target);
+        link.SetWorkingDirectory(Path.GetDirectoryName(target));
+        link.SetDescription(desc);
+        link.SetIconLocation(target, 0);
+        IPropertyStore store = (IPropertyStore)link;
+        PropertyKey key = new PropertyKey { fmtid = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"), pid = 5 };
+        PropVariant v = new PropVariant { vt = 31 /* VT_LPWSTR */, p = Marshal.StringToCoTaskMemUni(appId) };
+        try { store.SetValue(ref key, ref v); store.Commit(); }
+        finally { Marshal.FreeCoTaskMem(v.p); }
+        ((System.Runtime.InteropServices.ComTypes.IPersistFile)link).Save(lnk, true);
+        Marshal.ReleaseComObject(link);
     }
 }
