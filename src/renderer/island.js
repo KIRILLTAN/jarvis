@@ -307,7 +307,7 @@
       btn.onclick = async (e) => {
         e.stopPropagation();
         const ok = await api.installUpdate();
-        if (!ok) $('.notify-text').textContent = 'Запусти ClaudeIslandSetup.exe для обновления';
+        if (!ok) $('.notify-text').textContent = 'Запусти JarvisSetup.exe для обновления';
       };
     }
     setView('notify');
@@ -427,6 +427,6 @@
     await applySettings(await api.getSettings());
     setView('idle');
     // Little hello animation on launch.
-    setTimeout(() => notify({ kind: 'info', text: settings.provider !== 'claude' || settings.hasApiKey ? `Скажи «${settings.wakeWord || 'Claude'}» или нажми на островок` : 'Добавь API-ключ в настройках' }), 600);
+    setTimeout(() => notify({ kind: 'info', text: settings.provider !== 'claude' || settings.hasApiKey ? `Скажи «${settings.wakeWord || 'Джарвис'}» или нажми на островок` : 'Добавь API-ключ в настройках' }), 600);
   })();
 })();

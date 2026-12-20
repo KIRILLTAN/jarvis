@@ -4,11 +4,11 @@
   <meta charset="UTF-8" />
   <meta http-equiv="Content-Security-Policy"
         content="default-src 'self' app:; script-src 'self' app:; style-src 'self' app: 'unsafe-inline'; img-src * data:; media-src * blob:;" />
-  <title>Claude Island — Настройки</title>
+  <title>Джарвис — Настройки</title>
   <link rel="stylesheet" href="settings.css" />
 </head>
 <body>
-  <div class="titlebar"><img src="app://bundle/resources/icon.png" alt="" /> Claude Island</div>
+  <div class="titlebar"><img src="app://bundle/resources/icon.png" alt="" /> Джарвис</div>
   <div class="layout">
     <nav class="sidebar">
       <a data-section="account" class="active"><span>✨</span>Нейросеть</a>
@@ -25,7 +25,7 @@
         <h1>Нейросеть</h1>
         <div class="card">
           <div class="row">
-            <div><label>Кто отвечает</label><small class="hint">Алиса — бесплатно, без ключа, работает через встроенный браузер и сама ищет в интернете. Claude — умнее, но нужен платный API-ключ.</small></div>
+            <div><label>Кто отвечает</label><small class="hint">Мозг Джарвиса. Алиса — бесплатно, без ключа, работает через встроенный браузер и сама ищет в интернете. Claude — умнее, но нужен платный API-ключ.</small></div>
             <div class="segmented" data-key="provider">
               <button value="alice">Алиса</button><button value="claude">Claude API</button>
             </div>
@@ -74,11 +74,11 @@
         <h1>Голос и микрофон</h1>
         <div class="card">
           <div class="row">
-            <div><label>Отклик на имя</label><small class="hint">Скажи «Claude, …» — и островок начнёт слушать. Распознавание работает офлайн на ПК.</small></div>
+            <div><label>Отклик на имя</label><small class="hint">Скажи «Джарвис, …» — и островок начнёт слушать. Распознавание работает офлайн на ПК.</small></div>
             <input type="checkbox" class="switch" data-key="wakeEnabled" />
           </div>
           <div class="row">
-            <div><label>Слово для вызова</label><small class="hint">По умолчанию «Claude» (понимает «Клод», «Клауд»).</small></div>
+            <div><label>Слово для вызова</label><small class="hint">По умолчанию «Джарвис». Понимает и неточное произношение: «Жарвис», «Джавис», «Дзярвис», картавое «Джагвис» и т.п.</small></div>
             <input type="text" data-key="wakeWord" class="short" />
           </div>
           <div class="row">
@@ -98,7 +98,7 @@
         </div>
         <div class="card">
           <div class="row">
-            <div><label>Озвучивать ответы</label><small class="hint">Когда спрашиваешь голосом, Claude отвечает голосом.</small></div>
+            <div><label>Озвучивать ответы</label><small class="hint">Когда спрашиваешь голосом, Джарвис отвечает голосом.</small></div>
             <input type="checkbox" class="switch" data-key="voiceReplies" />
           </div>
           <div class="row">
@@ -154,13 +154,13 @@
             <input type="text" data-key="hotkey" class="short" />
           </div>
         </div>
-        <p class="note">В играх в режиме «Полный экран (эксклюзивный)» Windows не показывает поверх окна ничего. Ставь «Оконный без рамки» — тогда островок и панели видны прямо в игре. Claude не использует читы и не трогает память игр.</p>
+        <p class="note">В играх в режиме «Полный экран (эксклюзивный)» Windows не показывает поверх окна ничего. Ставь «Оконный без рамки» — тогда островок и панели видны прямо в игре. Джарвис не использует читы и не трогает память игр.</p>
       </section>
 
       <!-- MEMORY -->
       <section id="memory" class="page">
         <h1>Память</h1>
-        <p class="note">Что Claude запомнил о тебе. Используется во всех диалогах.</p>
+        <p class="note">Что Джарвис запомнил о тебе. Используется во всех диалогах.</p>
         <div class="card" id="memoryList"></div>
         <button id="memoryClear" class="btn danger">Очистить всю память</button>
       </section>
@@ -174,7 +174,7 @@
           <div class="row"><div><label>Запускать вместе с Windows</label></div><input type="checkbox" class="switch" data-key="autostart" /></div>
           <div class="row"><div><label>Исходный код</label><small class="hint" id="repo"></small></div><button id="openRepo" class="btn">GitHub</button></div>
         </div>
-        <button id="quit" class="btn danger">Выйти из Claude Island</button>
+        <button id="quit" class="btn danger">Выйти из Джарвиса</button>
       </section>
     </main>
   </div>

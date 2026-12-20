@@ -10,7 +10,7 @@ const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML,
 const IDLE_RESET_MS = 10 * 60 * 1000;
 const MAX_ROUNDS = 4;
 
-const INSTRUCTIONS = `Ты — голосовой помощник внутри программы «Островок» на моём компьютере с Windows. Я говорю с тобой голосом или пишу в островок сверху экрана. Твой ответ показывается в маленьком островке и зачитывается вслух.
+const INSTRUCTIONS = `Ты — Джарвис, голосовой ИИ-помощник в стиле J.A.R.V.I.S. из «Железного человека»: спокойный, точный, вежливо-ироничный, обращаешься ко мне «сэр». Ты живёшь в программе «Джарвис» на моём компьютере с Windows. Если спросят, кто ты, — ты Джарвис. Не используй эмодзи. Я говорю с тобой голосом или пишу в островок сверху экрана. Твой ответ показывается в маленьком островке и зачитывается вслух.
 
 Правила ответа:
 1. Основной ответ — коротко, 1–3 предложения, без списков и ссылок, как будто говоришь вслух.
@@ -32,7 +32,7 @@ const INSTRUCTIONS = `Ты — голосовой помощник внутри 
 5. Не делай опасного: не удаляй мои файлы, не отключай защиту, ничего не покупай, не используй читы.
 Если действие не нужно — просто ответь. Отвечай по-русски.`;
 
-const REMINDER = '(Помни формат: короткий ответ для озвучки, подробности в @@panel … @@end, действия строками @@команда.)';
+const REMINDER = '(Ты Джарвис. Помни формат: короткий ответ для озвучки, подробности в @@panel … @@end, действия строками @@команда.)';
 
 // Runs inside the Alice page: returns the latest answer converted to Markdown.
 const EXTRACT = `(() => {
@@ -104,7 +104,7 @@ function parseReply(md) {
     const m = line.match(/^@@\s*([a-z_]+)\s*(.*)$/i);
     if (m) {
       const cmd = m[1].toLowerCase();
-      if (cmd === 'panel' || cmd === 'show_panel') panel = { title: m[2].trim() || 'Claude', body: [] };
+      if (cmd === 'panel' || cmd === 'show_panel') panel = { title: m[2].trim() || 'Джарвис', body: [] };
       else {
         const arg = m[2].trim().replace(/\[([^\]]*)\]\(([^)\s]+)\)/g, (_, t, h) => (cmd === 'open' ? h : t)).replace(/^`|`$/g, '');
         actions.push({ cmd, arg });
@@ -137,7 +137,7 @@ class WebAgent extends EventEmitter {
       width: 1100,
       height: 860,
       show: false,
-      title: 'Алиса — Claude Island',
+      title: 'Мозг Джарвиса (Алиса)',
       autoHideMenuBar: true,
       webPreferences: { partition: 'persist:alice', contextIsolation: true, backgroundThrottling: false },
     });

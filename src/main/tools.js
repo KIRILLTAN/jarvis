@@ -305,7 +305,7 @@ class ToolRunner {
     }
     if (action === 'list') {
       const list = JSON.parse(await runHelper(['windows']));
-      return JSON.stringify(list.filter((w) => !/^(Program Manager|Claude Island)$/.test(w.title)));
+      return JSON.stringify(list.filter((w) => !/^(Program Manager|Джарвис|Jarvis)$/.test(w.title)));
     }
     return await runHelper(['active']);
   }

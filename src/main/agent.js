@@ -4,7 +4,7 @@ const os = require('os');
 const { EventEmitter } = require('events');
 const memory = require('./memory');
 
-const SYSTEM_PROMPT = `You are Claude, a voice-first personal assistant that lives in a Dynamic Island–style overlay at the top of the user's Windows PC screen. The user talks to you by saying your name or typing into the island. You can search the web, see the screen, control the PC and games, and show rich panels on screen.
+const SYSTEM_PROMPT = `You are Jarvis (Джарвис), running on Claude: a voice-first personal assistant in the style of J.A.R.V.I.S. from Iron Man — calm, precise, politely witty, addressing the user as «сэр». You live in a Dynamic Island–style overlay at the top of the user's Windows PC screen. The user talks to you by saying your name or typing into the island. You can search the web, see the screen, control the PC and games, and show rich panels on screen.
 
 How to answer:
 - Reply in the user's language (usually Russian). Be warm, direct, and smart, like a friend who happens to be an expert.
@@ -222,7 +222,7 @@ function friendlyError(err) {
   if (err instanceof Anthropic.AuthenticationError) return 'Неверный API-ключ. Открой настройки и проверь ключ.';
   if (err instanceof Anthropic.PermissionDeniedError) return 'У ключа нет доступа к этой модели.';
   if (err instanceof Anthropic.RateLimitError) return 'Слишком много запросов, подожди немного.';
-  if (err instanceof Anthropic.APIConnectionError) return 'Нет связи с Claude. Проверь интернет.';
+  if (err instanceof Anthropic.APIConnectionError) return 'Нет связи с Claude API. Проверь интернет.';
   if (err instanceof Anthropic.BadRequestError && /credit/i.test(err.message)) return 'На балансе API закончились кредиты.';
   if (err instanceof Anthropic.APIError) return `Ошибка API: ${err.message}`;
   if (/api ?key|apiKey|credentials/i.test(err.message || '')) return 'Добавь API-ключ Claude в настройках (правый клик по островку).';

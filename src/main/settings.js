@@ -11,7 +11,7 @@ const DEFAULTS = {
   effort: 'medium',
   language: 'ru',
   wakeEnabled: true,
-  wakeWord: 'Claude',
+  wakeWord: 'Джарвис',
   micDeviceId: 'default',
   voiceReplies: true,
   ttsVoice: '',
@@ -35,6 +35,8 @@ class Settings extends EventEmitter {
     try {
       Object.assign(this.data, JSON.parse(fs.readFileSync(this.file, 'utf8')));
     } catch { /* first run */ }
+    if (!this.data.wakeWord || /^claude$/i.test(this.data.wakeWord)) this.data.wakeWord = 'Джарвис';
+    this.data.wakeWord = this.data.wakeWord.charAt(0).toUpperCase() + this.data.wakeWord.slice(1);
   }
 
   save() {

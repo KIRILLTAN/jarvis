@@ -1,8 +1,37 @@
 // Offline speech recognition (Vosk, runs locally) with a wake word, plus Windows TTS.
 (function () {
+  // Common mis-hearings and speech-defect variants (lisp, burr "р", swallowed sounds).
   const WAKE_VARIANTS = {
+    'джарвис': [
+      'джарвис', 'джарвиз', 'джарвес', 'джервис', 'джарвиc', 'жарвис', 'жарвиз', 'дарвис', 'джавис', 'жавис',
+      'джарис', 'джарвиш', 'джарвись', 'чарвис', 'гарвис', 'харвис', 'ярвис', 'зарвис', 'зярвис', 'дзарвис', 'дзярвис',
+      'джалвис', 'джагвис', 'джаввис', 'джайвис', 'джавис', 'жалвис', 'жагвис', 'дялвис', 'джаоис', 'джарви', 'жарви',
+      'джарвиса', 'джарвису', 'джарвисик', 'jarvis', 'jervis', 'jarvi', 'service',
+    ],
     claude: ['клод', 'клауд', 'клоуд', 'клот', 'клоди', 'клади', 'claude', 'cloud', 'clod', 'clode', 'claud'],
+    'алиса': ['алиса', 'алис', 'алися', 'алиска', 'элиса', 'олиса', 'лиса', 'алиса', 'алича', 'аииса'],
   };
+
+  const norm = (t) => t.toLowerCase().replace(/ё/g, 'е').replace(/[^\p{L}\p{N}]/gu, '');
+
+  function lev(a, b) {
+    if (Math.abs(a.length - b.length) > 3) return 9;
+    const d = Array.from({ length: a.length + 1 }, (_, i) => [i]);
+    for (let j = 1; j <= b.length; j++) d[0][j] = j;
+    for (let i = 1; i <= a.length; i++) {
+      for (let j = 1; j <= b.length; j++) {
+        d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      }
+    }
+    return d[a.length][b.length];
+  }
+
+  // Sounds that people with speech defects (or the recogniser) swap: compare on a "sound skeleton".
+  const skeleton = (t) => t
+    .replace(/дж|дз|ж|з|ч|ш|щ|г|х|j/g, 'ж')
+    .replace(/[рлгв]/g, 'р')
+    .replace(/[аоэыеяи]/g, 'а')
+    .replace(/с$|ц$|з$/, 'с');
 
   class Voice extends EventTarget {
     constructor() {
@@ -23,20 +52,35 @@
     emit(type, detail) { this.dispatchEvent(new CustomEvent(type, { detail })); }
 
     wakeWords() {
-      const w = (this.cfg.wakeWord || 'Claude').trim().toLowerCase();
+      const w = norm(this.cfg.wakeWord || 'Джарвис');
       const base = WAKE_VARIANTS[w] || [];
-      return [...new Set([w, ...base])].filter(Boolean);
+      return [...new Set([w, ...base].map(norm))].filter(Boolean);
+    }
+
+    isWake(t) {
+      if (t.length < 3) return false;
+      const words = this.wakeWords();
+      for (const [k, w] of words.entries()) {
+        if (t === w) return true;
+        if (w.length >= 4 && t.startsWith(w) && t.length - w.length <= 2) return true;
+        if (w.length < 4 || Math.abs(t.length - w.length) > 1) continue;
+        const sameStart = skeleton(t)[0] === skeleton(w)[0];
+        const max = k === 0 && w.length >= 6 && sameStart ? 2 : 1;
+        if (lev(t, w) <= max) return true;
+      }
+      const sk = skeleton(this.wakeWords()[0]);
+      const st = skeleton(t);
+      return sk.length >= 4 && st[0] === sk[0] && Math.abs(st.length - sk.length) <= 1 && lev(st, sk) <= 1;
     }
 
     // Returns {hit, rest} where rest is what was said after the wake word.
+    // Also tries two neighbouring words glued together ("джар вис").
     matchWake(text) {
       const tokens = text.toLowerCase().split(/\s+/).filter(Boolean);
-      const words = this.wakeWords();
       for (let i = 0; i < tokens.length; i++) {
-        const t = tokens[i].replace(/[^\p{L}\p{N}]/gu, '');
-        if (words.some((w) => t === w || (w.length >= 4 && t.startsWith(w) && t.length - w.length <= 2))) {
-          return { hit: true, rest: tokens.slice(i + 1).join(' ') };
-        }
+        const t = norm(tokens[i]);
+        if (this.isWake(t)) return { hit: true, rest: tokens.slice(i + 1).join(' ') };
+        if (i + 1 < tokens.length && this.isWake(t + norm(tokens[i + 1]))) return { hit: true, rest: tokens.slice(i + 2).join(' ') };
       }
       return { hit: false, rest: '' };
     }
@@ -212,6 +256,8 @@
     },
     pick(name, lang) {
       return this.voices.find((v) => v.name === name)
+        || this.voices.find((v) => v.lang.toLowerCase().startsWith(lang) && /natural|online/i.test(v.name) && /dmitry|pavel|male|guy/i.test(v.name))
+        || this.voices.find((v) => v.lang.toLowerCase().startsWith(lang) && /dmitry|pavel/i.test(v.name))
         || this.voices.find((v) => v.lang.toLowerCase().startsWith(lang) && /natural|online/i.test(v.name))
         || this.voices.find((v) => v.lang.toLowerCase().startsWith(lang))
         || this.voices[0];
@@ -222,10 +268,13 @@
         .replace(/https?:\/\/\S+/g, '')
         .replace(/[*_#`>|~]/g, '')
         .replace(/\[(.*?)\]\(.*?\)/g, '$1')
+        // no emoji, stickers, pictographs or decorative symbols in speech
+        .replace(/[\p{Extended_Pictographic}\p{Emoji_Modifier}\u{1F1E6}-\u{1F1FF}\u{FE0F}\u{200D}\u{20E3}]/gu, ' ')
+        .replace(/[•→←↑↓★☆✓✔✗✘▶◀►◄]/g, ' ')
         .replace(/\s+/g, ' ')
         .trim();
     },
-    speak(text, { voice, lang = 'ru', rate = 1 } = {}) {
+    speak(text, { voice, lang = 'ru', rate = 1, pitch = 0.9 } = {}) {
       return new Promise((resolve) => {
         speechSynthesis.cancel();
         const clean = this.clean(text);
@@ -234,6 +283,7 @@
         const v = this.pick(voice, lang);
         if (v) { u.voice = v; u.lang = v.lang; }
         u.rate = rate;
+        u.pitch = pitch;
         u.onend = u.onerror = () => { this.speaking = false; resolve(); };
         this.speaking = true;
         speechSynthesis.speak(u);

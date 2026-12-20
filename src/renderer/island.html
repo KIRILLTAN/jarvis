@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta http-equiv="Content-Security-Policy"
         content="default-src 'self' app:; script-src 'self' app: 'wasm-unsafe-eval' 'unsafe-eval' blob:; worker-src 'self' app: blob:; style-src 'self' app: 'unsafe-inline'; img-src * data: blob:; connect-src 'self' app: blob: data:; media-src * blob:;" />
-  <title>Claude Island</title>
+  <title>Джарвис</title>
   <link rel="stylesheet" href="island.css" />
 </head>
 <body>
@@ -14,7 +14,7 @@
       <div class="views">
         <!-- idle -->
         <section class="view" data-name="idle">
-          <span class="dot mic-dot" title="Микрофон слушает «Claude»"></span>
+          <span class="dot mic-dot" title="Микрофон слушает «Джарвис»"></span>
           <span class="idle-spacer"></span>
           <span class="idle-badge"></span>
         </section>
@@ -42,7 +42,7 @@
         <section class="view" data-name="answer">
           <div class="answer-head">
             <div class="orb tiny"><i></i></div>
-            <span class="answer-title">Claude</span>
+            <span class="answer-title">Джарвис</span>
             <span class="flex"></span>
             <button class="icon-btn speak" title="Озвучить / остановить">
               <svg viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path class="w1" d="M16 8.5a4.5 4.5 0 0 1 0 7" fill="none"/></svg>
@@ -60,7 +60,7 @@
         <!-- input -->
         <section class="view" data-name="input">
           <div class="orb tiny"><i></i></div>
-          <input id="prompt" type="text" placeholder="Спроси Claude…" autocomplete="off" spellcheck="false" />
+          <input id="prompt" type="text" placeholder="Спроси Джарвиса…" autocomplete="off" spellcheck="false" />
           <button class="icon-btn mic" title="Сказать голосом">
             <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21" fill="none"/></svg>
           </button>

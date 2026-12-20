@@ -146,7 +146,7 @@
   speechSynthesis.onvoiceschanged = loadVoices;
   $('#testVoice').onclick = () => {
     speechSynthesis.cancel();
-    const u = new SpeechSynthesisUtterance(s.language === 'en' ? 'Hi! I am Claude, your assistant.' : 'Привет! Я Claude, твой помощник. Чем помочь?');
+    const u = new SpeechSynthesisUtterance(s.language === 'en' ? 'Good evening, sir. Jarvis at your service.' : 'Добрый вечер, сэр. Джарвис к вашим услугам.');
     const v = speechSynthesis.getVoices().find((x) => x.name === s.ttsVoice)
       || speechSynthesis.getVoices().find((x) => x.lang.startsWith(s.language === 'en' ? 'en' : 'ru'));
     if (v) u.voice = v;
@@ -160,7 +160,7 @@
     const box = $('#memoryList');
     box.innerHTML = '';
     if (!items.length) {
-      box.innerHTML = '<div class="mem"><span class="hint">Пока пусто. Claude запоминает важное сам, или скажи «запомни, что…».</span></div>';
+      box.innerHTML = '<div class="mem"><span class="hint">Пока пусто. Джарвис запоминает важное сам, или скажи «запомни, что…».</span></div>';
       return;
     }
     items.forEach((f, i) => {
@@ -177,7 +177,7 @@
     });
   }
   $('#memoryClear').onclick = async () => {
-    if (confirm('Удалить всё, что Claude запомнил?')) { await api.memoryClear(); loadMemory(); }
+    if (confirm('Удалить всё, что Джарвис запомнил?')) { await api.memoryClear(); loadMemory(); }
   };
 
   // about

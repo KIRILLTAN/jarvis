@@ -1,4 +1,4 @@
-// Claude Island — main process.
+// Jarvis — main process.
 const {
   app, BrowserWindow, Menu, Tray, globalShortcut, ipcMain, nativeImage, nativeTheme,
   net, protocol, screen, session, shell, systemPreferences,
@@ -13,7 +13,22 @@ const voiceModel = require('./voiceModel');
 const updater = require('./updater');
 const memory = require('./memory');
 
-app.setAppUserModelId('com.kirilltan.claudeisland');
+app.setAppUserModelId('com.kirilltan.jarvis');
+// v2 renamed the app (Claude Island -> Jarvis): carry settings, memory, voice models and the Alice login over.
+(function migrateUserData() {
+  try {
+    const fs = require('fs');
+    const dst = app.getPath('userData');
+    const src = path.join(app.getPath('appData'), 'Claude Island');
+    if (fs.existsSync(path.join(dst, 'settings.json')) || !fs.existsSync(src)) return;
+    fs.mkdirSync(dst, { recursive: true });
+    for (const name of ['settings.json', 'memory.json', 'models', 'IndexedDB', 'Partitions', 'Local Storage']) {
+      const from = path.join(src, name);
+      if (fs.existsSync(from)) fs.cpSync(from, path.join(dst, name), { recursive: true, force: false, errorOnExist: false });
+    }
+  } catch (e) { console.error('migrate', e); }
+})();
+
 if (!app.requestSingleInstanceLock()) {
   app.quit();
   process.exit(0);
@@ -79,7 +94,7 @@ function createIsland() {
     focusable: false,
     alwaysOnTop: true,
     show: false,
-    title: 'Claude Island',
+    title: 'Джарвис',
     icon: ICON,
     webPreferences: {
       preload: path.join(__dirname, '..', 'preload', 'preload.js'),
@@ -116,7 +131,7 @@ function openSettings(section) {
     height: 680,
     minWidth: 720,
     minHeight: 520,
-    title: 'Claude Island — Настройки',
+    title: 'Джарвис — Настройки',
     icon: ICON,
     show: false,
     autoHideMenuBar: true,
@@ -150,9 +165,9 @@ function registerHotkey() {
 function createTray() {
   const img = nativeImage.createFromPath(ICON).resize({ width: 16, height: 16 });
   tray = new Tray(img);
-  tray.setToolTip('Claude Island');
+  tray.setToolTip('Джарвис');
   const menu = Menu.buildFromTemplate([
-    { label: 'Спросить Claude…', click: () => send('island:command', { type: 'open-input' }) },
+    { label: 'Спросить Джарвиса…', click: () => send('island:command', { type: 'open-input' }) },
     { label: 'Новый диалог', click: () => agent().reset() },
     { label: 'Показать окно Алисы', click: () => webAgent.show() },
     { label: 'Закрыть все панели', click: () => send('panel:close', { id: null }) },
@@ -239,6 +254,8 @@ function setupIpc() {
   ipcMain.on('island:focus', (_e, on) => {
     if (!island) return;
     island.setFocusable(on);
+    // Windows re-adds a window to the taskbar when it becomes focusable: hide it again.
+    island.setSkipTaskbar(true);
     if (on) { island.focus(); island.webContents.focus(); } else island.blur();
   });
   ipcMain.on('agent:ask', (_e, { text, source }) => agent().ask(text, { source }));
@@ -361,7 +378,7 @@ async function selfTest(dir) {
   island.webContents.on('console-message', (_e, level, message) => log.push(`[${level}] ${message}`));
   await wait(3000);
   await shot(island, '1-idle');
-  send('island:notify', { kind: 'info', text: 'Скажи «Claude» или нажми на островок' });
+  send('island:notify', { kind: 'info', text: 'Скажи «Джарвис» или нажми на островок' });
   await wait(900);
   await shot(island, '2-notify');
   send('island:command', { type: 'open-input' });

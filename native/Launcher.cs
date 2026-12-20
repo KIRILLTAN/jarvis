@@ -1,6 +1,6 @@
-// Claude Island installer / launcher / updater.
+// Jarvis installer / launcher / updater.
 // One small exe: downloads the latest release from GitHub, installs it to
-// %LOCALAPPDATA%\Programs\Claude Island, creates shortcuts and starts the app.
+// %LOCALAPPDATA%\Programs\Jarvis (or a folder the user picks), creates shortcuts and starts the app.
 // Run again later: it updates if a newer release exists, otherwise just launches.
 // Compiled with .NET Framework csc.exe (C# 5).
 using System;
@@ -19,23 +19,59 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: AssemblyTitle("Claude Island Setup")]
-[assembly: AssemblyProduct("Claude Island")]
-[assembly: AssemblyDescription("Installs and updates Claude Island from GitHub")]
+[assembly: AssemblyTitle("Jarvis Setup")]
+[assembly: AssemblyProduct("Jarvis")]
+[assembly: AssemblyDescription("Installs and updates Jarvis from GitHub")]
 [assembly: AssemblyVersion("1.0.0.0")]
 [assembly: AssemblyFileVersion("1.0.0.0")]
 
 static class Program
 {
-    public const string Repo = "KIRILLTAN/claude-island";
-    public const string AppName = "Claude Island";
-    public const string ExeName = "ClaudeIsland.exe";
-    public const string SetupName = "ClaudeIslandSetup.exe";
-    public const string AssetSuffix = "-win-x64.zip";
+    public const string Repo = "KIRILLTAN/jarvis";
+    public const string AppName = "Jarvis";
+    public const string DisplayName = "Джарвис";
+    public const string ExeName = "Jarvis.exe";
+    public const string SetupName = "JarvisSetup.exe";
+    public const string RegKey = @"Software\Jarvis";
+    public const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\Jarvis";
+    // Pre-2.0 name of the app, cleaned up after the first Jarvis install.
+    public const string OldAppName = "Claude Island";
 
-    public static string InstallDir
+    public static string DefaultInstallDir
     {
         get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", AppName); }
+    }
+
+    static string installDir;
+    public const string AssetSuffix = "-win-x64.zip";
+
+    // The folder Jarvis lives in: remembered in HKCU\Software\Jarvis, default under %LOCALAPPDATA%\Programs.
+    public static string InstallDir
+    {
+        get
+        {
+            if (installDir != null) return installDir;
+            try
+            {
+                object v = Registry.GetValue(@"HKEY_CURRENT_USER\" + RegKey, "InstallDir", null);
+                if (v is string && ((string)v).Length > 3) return installDir = (string)v;
+            }
+            catch { }
+            return installDir = DefaultInstallDir;
+        }
+        set
+        {
+            installDir = value;
+            try { using (RegistryKey k = Registry.CurrentUser.CreateSubKey(RegKey)) k.SetValue("InstallDir", value); } catch { }
+        }
+    }
+
+    // Never install straight into a user folder (it gets replaced on update): always use a dedicated "Jarvis" subfolder.
+    public static string NormalizeDir(string picked)
+    {
+        string full = Path.GetFullPath(picked).TrimEnd('\\');
+        if (string.Equals(Path.GetFileName(full), AppName, StringComparison.OrdinalIgnoreCase)) return full;
+        return Path.Combine(full, AppName);
     }
 
     [STAThread]
@@ -53,7 +89,7 @@ static class Program
         string self = Assembly.GetExecutingAssembly().Location;
         if ((update || uninstall) && IsUnder(self, InstallDir) && !a.Contains("--from-temp"))
         {
-            string tmp = Path.Combine(Path.GetTempPath(), "ClaudeIslandSetup-" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".exe");
+            string tmp = Path.Combine(Path.GetTempPath(), "JarvisSetup-" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".exe");
             File.Copy(self, tmp, true);
             string joined = string.Join(" ", args) + " --from-temp";
             Process.Start(new ProcessStartInfo(tmp, joined) { UseShellExecute = false });
@@ -101,7 +137,7 @@ class SetupForm : Form
     {
         this.update = update; this.uninstall = uninstall; this.silent = silent; this.waitPid = waitPid;
         dark = IsDarkTheme();
-        Text = "Claude Island Setup";
+        Text = "Джарвис — установка";
         FormBorderStyle = FormBorderStyle.None;
         StartPosition = FormStartPosition.CenterScreen;
         ClientSize = new Size(440, 230);
@@ -119,7 +155,7 @@ class SetupForm : Form
 
         MouseDown += delegate (object s, MouseEventArgs e)
         {
-            if (closeRect.Contains(e.Location)) { if (done || failed) Close(); else if (MessageBox.Show(this, "Прервать установку?", "Claude Island", MessageBoxButtons.YesNo) == DialogResult.Yes) Environment.Exit(1); return; }
+            if (closeRect.Contains(e.Location)) { if (done || failed) Close(); else if (MessageBox.Show(this, "Прервать установку?", Program.DisplayName, MessageBoxButtons.YesNo) == DialogResult.Yes) Environment.Exit(1); return; }
             dragFrom = e.Location;
         };
         MouseMove += delegate (object s, MouseEventArgs e)
@@ -127,7 +163,71 @@ class SetupForm : Form
             if (e.Button == MouseButtons.Left) Location = new Point(Location.X + e.X - dragFrom.X, Location.Y + e.Y - dragFrom.Y);
             Cursor = closeRect.Contains(e.Location) ? Cursors.Hand : Cursors.Default;
         };
-        Shown += delegate { new Thread(Work) { IsBackground = true }.Start(); };
+        bool fresh = !update && !uninstall && !silent && !File.Exists(Path.Combine(Program.InstallDir, Program.ExeName));
+        if (fresh) Shown += delegate { AskFolder(); };
+        else Shown += delegate { StartWork(); };
+    }
+
+    bool choosing = false;
+    Button btnChange, btnInstall;
+
+    void StartWork()
+    {
+        new Thread(Work) { IsBackground = true }.Start();
+    }
+
+    Button MakeButton(string text, bool primary, int x, int w)
+    {
+        Button b = new Button();
+        b.Text = text;
+        b.FlatStyle = FlatStyle.Flat;
+        b.FlatAppearance.BorderSize = primary ? 0 : 1;
+        b.FlatAppearance.BorderColor = dark ? Color.FromArgb(70, 70, 76) : Color.FromArgb(205, 205, 212);
+        b.BackColor = primary ? Color.FromArgb(10, 132, 255) : (dark ? Color.FromArgb(44, 44, 48) : Color.White);
+        b.ForeColor = primary ? Color.White : (dark ? Color.FromArgb(245, 245, 247) : Color.FromArgb(29, 29, 31));
+        b.Font = new Font("Segoe UI Semibold", 9.5f);
+        b.Cursor = Cursors.Hand;
+        b.SetBounds(x, 176, w, 34);
+        Controls.Add(b);
+        return b;
+    }
+
+    // First install: let the user pick where Jarvis goes.
+    void AskFolder()
+    {
+        choosing = true;
+        Set("Куда установить?", Program.InstallDir, -1);
+        btnChange = MakeButton("Изменить папку…", false, 28, 160);
+        btnInstall = MakeButton("Установить", true, 252, 160);
+        btnChange.Click += delegate
+        {
+            using (FolderBrowserDialog dlg = new FolderBrowserDialog())
+            {
+                dlg.Description = "Выбери папку. Джарвис будет установлен в подпапку «Jarvis».";
+                dlg.ShowNewFolderButton = true;
+                dlg.SelectedPath = Path.GetDirectoryName(Program.InstallDir);
+                if (dlg.ShowDialog(this) == DialogResult.OK && !string.IsNullOrEmpty(dlg.SelectedPath))
+                {
+                    try
+                    {
+                        string dir = Program.NormalizeDir(dlg.SelectedPath);
+                        if (Path.GetPathRoot(dir).TrimEnd('\\') == dir.TrimEnd('\\')) throw new Exception("Нельзя ставить в корень диска");
+                        Program.InstallDir = dir;
+                        Set("Куда установить?", dir, -1);
+                        Invalidate();
+                    }
+                    catch (Exception ex) { MessageBox.Show(this, ex.Message, Program.DisplayName); }
+                }
+            }
+        };
+        btnInstall.Click += delegate
+        {
+            Program.InstallDir = Program.InstallDir; // remember the choice
+            Controls.Remove(btnChange); Controls.Remove(btnInstall);
+            choosing = false;
+            StartWork();
+        };
+        AcceptButton = btnInstall;
     }
 
     static bool IsDarkTheme()
@@ -169,9 +269,9 @@ class SetupForm : Form
 
         if (logo != null) g.DrawImage(logo, 28, 30, 56, 56);
         using (Font f = new Font("Segoe UI Semibold", 17f))
-        using (Brush b = new SolidBrush(fg)) g.DrawString("Claude Island", f, b, 96, 34);
+        using (Brush b = new SolidBrush(fg)) g.DrawString(Program.DisplayName, f, b, 96, 34);
         using (Font f = new Font("Segoe UI", 9.5f))
-        using (Brush b = new SolidBrush(dim)) g.DrawString("ИИ-ассистент в островке • установщик", f, b, 98, 66);
+        using (Brush b = new SolidBrush(dim)) g.DrawString("голосовой ИИ-ассистент • установщик", f, b, 98, 66);
 
         // close glyph
         using (Pen pen = new Pen(dim, 1.6f))
@@ -185,6 +285,7 @@ class SetupForm : Form
         using (Font f = new Font("Segoe UI", 9f))
         using (Brush b = new SolidBrush(dim)) g.DrawString(detail, f, b, new RectangleF(28, 142, 390, 20));
 
+        if (choosing) return;
         Rectangle bar = new Rectangle(28, 176, 384, 8);
         using (GraphicsPath tp = RoundRect(bar, 4))
         using (Brush tb = new SolidBrush(track)) g.FillPath(tb, tp);
@@ -219,7 +320,7 @@ class SetupForm : Form
         {
             if (waitPid > 0)
             {
-                Set("Закрываю Claude Island…", "", -1);
+                Set("Закрываю Джарвиса…", "", -1);
                 try { Process.GetProcessById(waitPid).WaitForExit(10000); } catch { }
             }
             if (uninstall) { Uninstall(); return; }
@@ -260,11 +361,12 @@ class SetupForm : Form
         if (File.Exists(appExe) && current == tag)
         {
             CopySelf();
+            RemoveOldClaudeIsland();
             Launch(appExe, "Установлена последняя версия " + tag);
             return;
         }
 
-        string zip = Path.Combine(Path.GetTempPath(), "ClaudeIsland-" + tag + ".zip");
+        string zip = Path.Combine(Path.GetTempPath(), "Jarvis-" + tag + ".zip");
         for (int attempt = 1; ; attempt++)
         {
             try
@@ -314,13 +416,14 @@ class SetupForm : Form
         CopySelf();
         Shortcuts(appExe);
         RegisterUninstall(tag);
+        RemoveOldClaudeIsland();
         Launch(appExe, (string.IsNullOrEmpty(current) ? "Установлено: " : "Обновлено до ") + tag);
     }
 
     void FetchLatest(out string tag, out string url, out long size)
     {
         HttpWebRequest req = (HttpWebRequest)WebRequest.Create("https://api.github.com/repos/" + Program.Repo + "/releases/latest");
-        req.UserAgent = "ClaudeIsland-Setup";
+        req.UserAgent = "Jarvis-Setup";
         req.Accept = "application/vnd.github+json";
         req.Timeout = 20000;
         string json;
@@ -348,7 +451,7 @@ class SetupForm : Form
     void Download(string url, string dest, long expected, string tag)
     {
         HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
-        req.UserAgent = "ClaudeIsland-Setup";
+        req.UserAgent = "Jarvis-Setup";
         req.Timeout = 30000;
         req.ReadWriteTimeout = 60000;
         using (WebResponse res = req.GetResponse())
@@ -367,9 +470,33 @@ class SetupForm : Form
                 double sec = Math.Max(0.5, sw.Elapsed.TotalSeconds);
                 string speed = (got / 1048576.0 / sec).ToString("0.0") + " МБ/с";
                 string text = (got / 1048576.0).ToString("0.0") + " из " + (total / 1048576.0).ToString("0.0") + " МБ • " + speed;
-                Set("Скачиваю Claude Island " + tag + "…", text, total > 0 ? (double)got / total : -1);
+                Set("Скачиваю Джарвиса " + tag + "…", text, total > 0 ? (double)got / total : -1);
             }
         }
+    }
+
+    // v1 was called "Claude Island": stop it and remove its files, shortcuts and uninstall entry.
+    void RemoveOldClaudeIsland()
+    {
+        try
+        {
+            string oldDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", Program.OldAppName);
+            foreach (Process p in Process.GetProcessesByName("ClaudeIsland"))
+            {
+                try { if (Program.IsUnder(p.MainModule.FileName, oldDir)) { p.Kill(); p.WaitForExit(5000); } } catch { }
+            }
+            if (Directory.Exists(oldDir) && File.Exists(Path.Combine(oldDir, "ClaudeIsland.exe"))) TryDelete(oldDir);
+            TryDelete(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), Program.OldAppName));
+            try { File.Delete(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), Program.OldAppName + ".lnk")); } catch { }
+            try { Registry.CurrentUser.DeleteSubKeyTree(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\ClaudeIsland", false); } catch { }
+            using (RegistryKey run = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true))
+            {
+                if (run != null)
+                    foreach (string n in run.GetValueNames())
+                        if (Regex.IsMatch(n, "claude.?island", RegexOptions.IgnoreCase)) run.DeleteValue(n, false);
+            }
+        }
+        catch { }
     }
 
     void KillRunning()
@@ -425,8 +552,8 @@ class SetupForm : Form
         try
         {
             Directory.CreateDirectory(StartMenuDir);
-            CreateShortcut(Path.Combine(StartMenuDir, Program.AppName + ".lnk"), appExe, "", "ИИ-ассистент Claude в островке");
-            CreateShortcut(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), Program.AppName + ".lnk"), appExe, "", "ИИ-ассистент Claude в островке");
+            CreateShortcut(Path.Combine(StartMenuDir, Program.AppName + ".lnk"), appExe, "", "Джарвис — голосовой ИИ-ассистент");
+            CreateShortcut(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), Program.AppName + ".lnk"), appExe, "", "Джарвис — голосовой ИИ-ассистент");
         }
         catch { }
     }
@@ -435,10 +562,10 @@ class SetupForm : Form
     {
         try
         {
-            using (RegistryKey k = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\ClaudeIsland"))
+            using (RegistryKey k = Registry.CurrentUser.CreateSubKey(Program.UninstallKey))
             {
                 string setup = Path.Combine(Program.InstallDir, Program.SetupName);
-                k.SetValue("DisplayName", Program.AppName);
+                k.SetValue("DisplayName", Program.DisplayName + " (Jarvis)");
                 k.SetValue("DisplayVersion", tag.TrimStart('v'));
                 k.SetValue("Publisher", "KIRILLTAN");
                 k.SetValue("DisplayIcon", Path.Combine(Program.InstallDir, Program.ExeName));
@@ -454,7 +581,7 @@ class SetupForm : Form
 
     void Launch(string appExe, string msg)
     {
-        Set("Запускаю Claude Island", msg, 1);
+        Set("Запускаю Джарвиса", msg, 1);
         done = true;
         Process.Start(new ProcessStartInfo(appExe) { WorkingDirectory = Program.InstallDir, UseShellExecute = true });
         Thread.Sleep(silent ? 0 : 1400);
@@ -467,7 +594,7 @@ class SetupForm : Form
         bool ok = false;
         Invoke((Action)delegate
         {
-            ok = MessageBox.Show(this, "Удалить Claude Island? Настройки и память останутся в папке AppData.", "Claude Island",
+            ok = MessageBox.Show(this, "Удалить Джарвиса? Настройки и память останутся в папке AppData.", Program.DisplayName,
                 MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes;
         });
         if (!ok) { Ui(delegate { Close(); }); return; }
@@ -476,19 +603,20 @@ class SetupForm : Form
         TryDelete(Program.InstallDir);
         TryDelete(StartMenuDir);
         try { File.Delete(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), Program.AppName + ".lnk")); } catch { }
-        try { Registry.CurrentUser.DeleteSubKeyTree(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\ClaudeIsland", false); } catch { }
+        try { Registry.CurrentUser.DeleteSubKeyTree(Program.UninstallKey, false); } catch { }
+        try { Registry.CurrentUser.DeleteSubKeyTree(Program.RegKey, false); } catch { }
         try
         {
             using (RegistryKey run = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true))
             {
                 if (run != null)
                     foreach (string n in run.GetValueNames())
-                        if (Regex.IsMatch(n, "claude.?island", RegexOptions.IgnoreCase)) run.DeleteValue(n, false);
+                        if (Regex.IsMatch(n, "^(jarvis|claude.?island)", RegexOptions.IgnoreCase)) run.DeleteValue(n, false);
             }
         }
         catch { }
         done = true;
-        Set("Claude Island удалён", "Спасибо, что попробовал!", 1);
+        Set("Джарвис удалён", "Спасибо, что попробовал!", 1);
         Thread.Sleep(1600);
         Ui(delegate { Close(); });
     }

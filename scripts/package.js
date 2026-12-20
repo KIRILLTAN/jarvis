@@ -1,4 +1,4 @@
-// Packages the app into dist/ClaudeIsland-vX.Y.Z-win-x64.zip without electron-builder:
+// Packages the app into dist/Jarvis-vX.Y.Z-win-x64.zip without electron-builder:
 // Electron runtime + our code + production node_modules, exe renamed and re-iconed.
 const { execFileSync } = require('child_process');
 const fs = require('fs');
@@ -6,7 +6,7 @@ const path = require('path');
 
 const root = path.join(__dirname, '..');
 const pkg = require(path.join(root, 'package.json'));
-const build = path.join(root, 'build', 'ClaudeIsland-win-x64');
+const build = path.join(root, 'build', 'Jarvis-win-x64');
 const dist = path.join(root, 'dist');
 const electronDist = path.join(root, 'node_modules', 'electron', 'dist');
 const tools = path.join(root, 'build', 'tools');
@@ -43,7 +43,7 @@ function prodModules() {
 
   console.log('copying electron runtime…');
   cp(electronDist, build);
-  fs.renameSync(path.join(build, 'electron.exe'), path.join(build, 'ClaudeIsland.exe'));
+  fs.renameSync(path.join(build, 'electron.exe'), path.join(build, 'Jarvis.exe'));
   rm(path.join(build, 'resources', 'default_app.asar'));
   rm(path.join(build, 'LICENSES.chromium.html'));
 
@@ -76,13 +76,13 @@ function prodModules() {
   console.log('setting icon and version info…');
   const rcedit = await ensureRcedit();
   execFileSync(rcedit, [
-    path.join(build, 'ClaudeIsland.exe'),
+    path.join(build, 'Jarvis.exe'),
     '--set-icon', path.join(root, 'resources', 'icon.ico'),
-    '--set-version-string', 'ProductName', 'Claude Island',
-    '--set-version-string', 'FileDescription', 'Claude Island',
+    '--set-version-string', 'ProductName', 'Jarvis',
+    '--set-version-string', 'FileDescription', 'Джарвис — ИИ-ассистент',
     '--set-version-string', 'CompanyName', 'KIRILLTAN',
-    '--set-version-string', 'OriginalFilename', 'ClaudeIsland.exe',
-    '--set-version-string', 'InternalName', 'ClaudeIsland',
+    '--set-version-string', 'OriginalFilename', 'Jarvis.exe',
+    '--set-version-string', 'InternalName', 'Jarvis',
     '--set-file-version', pkg.version,
     '--set-product-version', pkg.version,
   ]);
@@ -91,7 +91,7 @@ function prodModules() {
 
   console.log('zipping…');
   fs.mkdirSync(dist, { recursive: true });
-  const zip = path.join(dist, `ClaudeIsland-v${pkg.version}-win-x64.zip`);
+  const zip = path.join(dist, `Jarvis-v${pkg.version}-win-x64.zip`);
   rm(zip);
   // Windows 10+ ships bsdtar, which writes zip archives quickly.
   execFileSync('tar.exe', ['-a', '-c', '-f', zip, '-C', build, ...fs.readdirSync(build)], { stdio: 'inherit' });

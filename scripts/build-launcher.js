@@ -1,11 +1,11 @@
-// Compiles native/Launcher.cs -> dist/ClaudeIslandSetup.exe (the single exe users run).
+// Compiles native/Launcher.cs -> dist/JarvisSetup.exe (the single exe users run).
 const { execFileSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const { findCsc } = require('./csc');
 
 const root = path.join(__dirname, '..');
-const out = path.join(root, 'dist', 'ClaudeIslandSetup.exe');
+const out = path.join(root, 'dist', 'JarvisSetup.exe');
 fs.mkdirSync(path.dirname(out), { recursive: true });
 execFileSync(findCsc(), [
   '/nologo', '/optimize+', '/target:winexe', '/platform:anycpu',

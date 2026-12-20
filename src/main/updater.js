@@ -4,7 +4,7 @@ const { spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 
-const REPO = 'KIRILLTAN/claude-island';
+const REPO = 'KIRILLTAN/jarvis';
 
 function newer(a, b) {
   const pa = String(a).replace(/^v/, '').split('.').map(Number);
@@ -18,7 +18,7 @@ function newer(a, b) {
 
 async function check() {
   const res = await fetch(`https://api.github.com/repos/${REPO}/releases/latest`, {
-    headers: { 'User-Agent': 'ClaudeIsland-Updater', Accept: 'application/vnd.github+json' },
+    headers: { 'User-Agent': 'Jarvis-Updater', Accept: 'application/vnd.github+json' },
   });
   if (!res.ok) throw new Error(`GitHub: HTTP ${res.status}`);
   const rel = await res.json();
@@ -27,7 +27,7 @@ async function check() {
 }
 
 function launcherPath() {
-  return path.join(path.dirname(process.execPath), 'ClaudeIslandSetup.exe');
+  return path.join(path.dirname(process.execPath), 'JarvisSetup.exe');
 }
 
 function canSelfUpdate() {
