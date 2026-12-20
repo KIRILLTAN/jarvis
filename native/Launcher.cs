@@ -485,7 +485,11 @@ class SetupForm : Form
             {
                 try { if (Program.IsUnder(p.MainModule.FileName, oldDir)) { p.Kill(); p.WaitForExit(5000); } } catch { }
             }
-            if (Directory.Exists(oldDir) && File.Exists(Path.Combine(oldDir, "ClaudeIsland.exe"))) TryDelete(oldDir);
+            if (Directory.Exists(oldDir) && File.Exists(Path.Combine(oldDir, "ClaudeIsland.exe")))
+            {
+                // A just-killed process can keep its exe locked for a moment.
+                for (int i = 0; i < 20 && Directory.Exists(oldDir); i++) { TryDelete(oldDir); if (Directory.Exists(oldDir)) Thread.Sleep(500); }
+            }
             TryDelete(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), Program.OldAppName));
             try { File.Delete(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), Program.OldAppName + ".lnk")); } catch { }
             try { Registry.CurrentUser.DeleteSubKeyTree(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\ClaudeIsland", false); } catch { }
