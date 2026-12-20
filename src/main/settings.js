@@ -13,6 +13,8 @@ const DEFAULTS = {
   wakeEnabled: true,
   wakeWord: 'Джарвис',
   micDeviceId: 'default',
+  speechDefect: false, // looser matching for lisp / burr / swallowed sounds
+  speechFixes: [], // [{ heard, meant }] user corrections of what the recogniser hears
   voiceReplies: true,
   ttsVoice: '',
   ttsRate: 1.05,
@@ -26,6 +28,13 @@ const DEFAULTS = {
   sounds: true,
   displayId: 0,
   checkUpdates: true,
+  // 3D printer: none | bambu | moonraker (Klipper) | octoprint | prusalink
+  printerType: 'none',
+  printerHost: '',
+  printerSerial: '', // Bambu Lab only
+  printerUser: 'maker', // PrusaLink digest login
+  printerKeyEnc: '', // access code / API key / password, DPAPI-encrypted
+  printerName: '',
 };
 
 class Settings extends EventEmitter {
@@ -49,9 +58,9 @@ class Settings extends EventEmitter {
 
   // Public view for the renderer: never exposes the key itself.
   publicView() {
-    const { apiKeyEnc, ...rest } = this.data;
+    const { apiKeyEnc, printerKeyEnc, ...rest } = this.data;
     const key = this.getApiKey();
-    return { ...rest, hasApiKey: !!key, apiKeyHint: key ? `${key.slice(0, 10)}…${key.slice(-4)}` : '' };
+    return { ...rest, hasApiKey: !!key, apiKeyHint: key ? `${key.slice(0, 10)}…${key.slice(-4)}` : '', hasPrinterKey: !!printerKeyEnc };
   }
 
   update(patch) {
@@ -60,10 +69,32 @@ class Settings extends EventEmitter {
       this.setApiKey(p.apiKey);
       delete p.apiKey;
     }
-    for (const k of Object.keys(p)) if (k in DEFAULTS && k !== 'apiKeyEnc') this.data[k] = p[k];
+    if ('printerKey' in p) {
+      this.data.printerKeyEnc = this.encrypt(p.printerKey);
+      delete p.printerKey;
+    }
+    for (const k of Object.keys(p)) if (k in DEFAULTS && k !== 'apiKeyEnc' && k !== 'printerKeyEnc') this.data[k] = p[k];
     this.save();
     this.emit('changed', this.publicView());
   }
+
+  encrypt(value) {
+    value = (value || '').trim();
+    if (!value) return '';
+    if (safeStorage.isEncryptionAvailable()) return 'dpapi:' + safeStorage.encryptString(value).toString('base64');
+    return 'plain:' + Buffer.from(value).toString('base64');
+  }
+
+  decrypt(v) {
+    v = v || '';
+    try {
+      if (v.startsWith('dpapi:')) return safeStorage.decryptString(Buffer.from(v.slice(6), 'base64'));
+      if (v.startsWith('plain:')) return Buffer.from(v.slice(6), 'base64').toString();
+    } catch { /* unreadable */ }
+    return '';
+  }
+
+  getPrinterKey() { return this.decrypt(this.data.printerKeyEnc); }
 
   setApiKey(key) {
     key = (key || '').trim();

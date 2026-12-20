@@ -25,6 +25,12 @@ const ALIASES = {
   'арк рейдерс': 'arc raiders', 'арк': 'arc raiders', 'кс': 'counter-strike', 'кс2': 'counter-strike 2',
   'музыку': 'яндекс музыка', 'музыка': 'яндекс музыка', 'яндекс музыку': 'яндекс музыка',
   'юнити': 'unity hub', 'фотошоп': 'photoshop', 'ворд': 'word', 'эксель': 'excel',
+  // How the offline recogniser tends to mishear app names (its dictionary has no «дискорд», rarely picks «стим»).
+  'стрим': 'steam', 'стин': 'steam', 'стил': 'steam', 'стиль': 'steam', 'стимп': 'steam', 'стоим': 'steam', 'стиме': 'steam', 'стимов': 'steam',
+  'колод': 'claude', 'клоду': 'claude', 'клаут': 'claude', 'клот': 'claude', 'кло': 'claude',
+  'диско корд': 'discord', 'диск орд': 'discord', 'диско': 'discord', 'дискорт': 'discord', 'дискот': 'discord', 'диско рд': 'discord', 'дискорда': 'discord', 'дискорде': 'discord', 'диск корд': 'discord',
+  'телеграма': 'telegram', 'телеграме': 'telegram', 'кром': 'google chrome', 'хрома': 'google chrome',
+  'арк рейдер': 'arc raiders', 'арк рейдеры': 'arc raiders', 'арк рейтерс': 'arc raiders', 'арк рейдерз': 'arc raiders',
   'настройки': 'настройки', 'параметры': 'параметры', 'калькулятор': 'калькулятор', 'блокнот': 'блокнот',
 };
 
@@ -79,23 +85,38 @@ function score(query, name) {
   const extra = Math.max(0, nWords.length - q.split(' ').length);
   if (n.startsWith(q + ' ') || np.startsWith(qp + ' ')) return 88 - extra * 3;
   if (nWords.includes(q) || npWords.includes(qp)) return 80 - extra * 3;
-  if (qp.length >= 4 && np.includes(qp)) return 70 - extra * 2;
+  if (qp.length >= 4 && npWords.some((w) => w.startsWith(qp))) return 70 - extra * 2; // «окно» must not hit «Блокнот»
   const first = npWords[0] || '';
   if (qp.length >= 4 && lev(qp, first) <= (qp.length >= 6 ? 2 : 1)) return 66 - extra * 3;
   return 0;
 }
 
+// Coarse sound skeleton for speech-defect mode: lisp, burr and voicing slips collapse together.
+function coarse(s) {
+  return phonetic(s).replace(/\s+/g, '')
+    .replace(/(zh|sh|ch|ts|[szc])/g, 's').replace(/[rlvgh]/g, 'r').replace(/[bp]/g, 'p').replace(/[dt]/g, 't').replace(/[kg]/g, 'k')
+    .replace(/[aeiouy]+/g, 'a').replace(/(.)\1+/g, '$1');
+}
+
 // Returns { app, score } for the best match, or null.
-async function find(query) {
+async function find(query, { loose = false } = {}) {
   const q = plain(query).replace(/^(приложение|программу|программа|игру|игра|прогу)\s+/, '');
   if (!q) return null;
   // Russian case endings: «телегу», «стима», «дискорде» -> try the base form too.
   const stem = q.length > 3 ? q.replace(/(у|ю|а|я|е|ом|ем|ы)$/, '') : q;
   const target = ALIASES[q] || ALIASES[stem] || ALIASES[stem + 'а'] || ALIASES[stem + 'я'] || q;
   const apps = await list();
+  const glued = q.replace(/\s+/g, ''); // «диско корд» heard as two words
   let best = null;
   for (const a of apps) {
-    const s = Math.max(score(target, a.Name), target !== q ? score(q, a.Name) - 5 : 0);
+    let s = Math.max(score(target, a.Name), target !== q ? score(q, a.Name) - 5 : 0);
+    if (glued !== q) s = Math.max(s, score(glued, a.Name) - 4);
+    if (loose && s < 66) {
+      const cq = coarse(target), first = coarse(String(a.Name).split(/\s+/)[0]), whole = coarse(a.Name);
+      const d = Math.min(lev(cq, first), lev(cq, whole));
+      const max = cq.length >= 7 ? 2 : cq.length >= 5 ? 1 : 0;
+      if (cq.length >= 4 && cq[0] === (d === lev(cq, first) ? first : whole)[0] && d <= max) s = Math.max(s, 64 - d * 2);
+    }
     if (s > 0 && (!best || s > best.score || (s === best.score && a.Name.length < best.app.Name.length))) best = { app: a, score: s };
   }
   return best;
@@ -112,16 +133,17 @@ function launch(app) {
 }
 
 // "открой стим", "запусти, пожалуйста, дискорд" -> launches it locally. Returns the app name, or null.
-const OPEN_RE = /^(?:(?:эй|ну|слушай)\s+)?(?:пожалуйста\s+)?(?:открой|открыть|запусти|запустить|включи|включить|откройте|запустите|зайди в|open|launch|start|run)\s+(?:пожалуйста\s+)?(.+?)(?:\s+пожалуйста)?[.!?]*$/i;
+// Verbs as the recogniser hears them: «открой», «открою», «откроешь», «отрой», «запусти», «запустишь», «включи»…
+const OPEN_RE = /^(?:(?:эй|ну|слушай|а)\s+)?(?:пожалуйста\s+)?(?:(?:от?кр[оы][а-яё]*|о?ткрой|отр[оы][а-яё]*|запуст[а-яё]*|включ[а-яё]*|зайди в|зайди|перейди в|open|launch|start|run)(?:\s+(?:мне|ка|нам|пожалуйста|приложение|программу|игру|прогу))*)\s+(.+?)(?:\s+пожалуйста)?[.!?]*$/i;
 
-async function openFromCommand(text) {
+async function openFromCommand(text, { loose = false } = {}) {
   const s = String(text).replace(/^\s*(джарвис|jarvis)[\s,]*/i, '').replace(/[,]/g, ' ').replace(/\s+/g, ' ').trim();
   const m = s.match(OPEN_RE);
   if (!m) return null;
   const what = m[1].trim();
   if (/(^|\s)(сайт|страниц|ссылк|видео|папк|файл|вкладк|http|www)|\.(ru|com|net|org)(\s|$)/i.test(what) || what.split(/\s+/).length > 4) return null;
-  const best = await find(what);
-  if (!best || best.score < 66) return null;
+  const best = await find(what, { loose });
+  if (!best || best.score < (loose ? 60 : 66)) return null;
   await launch(best.app);
   return best.app.Name;
 }

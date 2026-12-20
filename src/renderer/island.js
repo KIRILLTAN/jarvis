@@ -42,9 +42,51 @@
 
   function idleSize() {
     const t = nextTimer();
+    if (printerShown()) {
+      if (hovering) return [360, 100, 30];
+      return [t ? 260 : 196, 36, 18];
+    }
     if (t) return [176, 36, 18];
     return SIZES.idle;
   }
+
+  // ── 3D printer live activity ─────────────────────────────
+  let printer = null;
+  let finishedAt = 0;
+  const fmtLeft = (m) => (m == null ? '' : m >= 60 ? `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}` : `${m} мин`);
+  function printerShown() {
+    if (!printer) return false;
+    if (['printing', 'paused', 'preparing', 'error'].includes(printer.state)) return true;
+    return printer.state === 'finished' && Date.now() - finishedAt < 15 * 60000; // keep "Готово" for 15 minutes
+  }
+  function renderPrinter(s) {
+    const prev = printer;
+    printer = s;
+    if (s.state === 'finished' && (!prev || prev.state !== 'finished')) finishedAt = prev && prev.state !== 'offline' ? Date.now() : 0;
+    const shown = printerShown();
+    el.classList.toggle('has-printer', shown);
+    for (const st of ['printing', 'paused', 'preparing', 'finished', 'error']) el.classList.toggle(`printer-${st}`, shown && s.state === st);
+    if (shown) {
+      const pct = s.state === 'finished' ? 100 : Math.max(0, Math.min(100, s.percent || 0));
+      el.style.setProperty('--pp', pct);
+      $('.ppct').textContent = s.state === 'finished' ? 'Готово' : s.state === 'error' ? 'Ошибка' : s.state === 'preparing' ? 'Подготовка' : `${pct}%`;
+      $('.pleft').textContent = s.state === 'paused' ? 'пауза' : s.state === 'printing' ? fmtLeft(s.remainingMin) : '';
+      $('.pd-file').textContent = s.file || '3D-печать';
+      $('.pd-pct').textContent = `${pct}%`;
+      $('.pd-bar').style.setProperty('--pw', `${pct}%`);
+      const info = [];
+      if (s.state === 'printing' && s.remainingMin != null) info.push(`осталось ${s.remainingMin >= 60 ? `${Math.floor(s.remainingMin / 60)} ч ${s.remainingMin % 60} мин` : `${s.remainingMin} мин`}`);
+      if (s.state === 'paused') info.push('на паузе');
+      if (s.state === 'error' && s.error) info.push(s.error);
+      if (s.layer && s.totalLayers) info.push(`слой ${s.layer}/${s.totalLayers}`);
+      if (s.nozzle != null) info.push(`сопло ${Math.round(s.nozzle)}°`);
+      if (s.bed != null) info.push(`стол ${Math.round(s.bed)}°`);
+      $('.pd-info').textContent = info.join(' · ');
+    }
+    if (view === 'idle') setSize(...idleSize());
+  }
+  api.onPrinter(renderPrinter);
+  api.printerStatus().then((s) => s && renderPrinter(s)).catch(() => {});
 
   function setView(name) {
     view = name;
@@ -85,7 +127,7 @@
     const overIsland = !!e.target.closest('#island');
     if (overIsland !== hovering) {
       hovering = overIsland;
-      if (view === 'idle') el.classList.toggle('hover-idle', hovering);
+      if (view === 'idle') { el.classList.toggle('hover-idle', hovering); if (printerShown()) setSize(...idleSize()); }
       if (!hovering && view === 'answer' && !pinned && !busy) scheduleCollapse(4000);
     }
   });
@@ -93,11 +135,13 @@
     if (interactive) { interactive = false; api.setInteractive(false); }
     hovering = false;
     el.classList.remove('hover-idle');
+    if (view === 'idle') setSize(...idleSize());
   });
 
   // ── input ────────────────────────────────────────────────
   function openInput(prefill = '') {
     clearTimeout(collapseTimer);
+    api.warmup();
     setView('input');
     api.setFocus(true);
     promptEl.value = prefill;
@@ -140,6 +184,14 @@
   };
 
   el.addEventListener('click', (e) => {
+    // Tap the island while Jarvis talks: he stops.
+    if (TTS.speaking && !e.target.closest('button')) {
+      TTS.stop();
+      Voice.speakingText = '';
+      Voice.idle();
+      window.Sounds.play('pop');
+      return;
+    }
     if (view === 'idle') {
       el.classList.add('squish');
       setTimeout(() => el.classList.remove('squish'), 140);
@@ -213,9 +265,11 @@
   async function speak(text) {
     $('.icon-btn.speak').classList.add('on');
     Voice.setState('busy');
+    Voice.speakingText = text;
     await TTS.speak(text, { voice: settings.ttsVoice, lang: settings.language === 'en' ? 'en' : 'ru', rate: settings.ttsRate || 1 });
+    Voice.speakingText = '';
     $('.icon-btn.speak').classList.remove('on');
-    Voice.idle();
+    if (Voice.state === 'busy') Voice.idle();
   }
 
   api.onAgent(async (ev) => {
@@ -243,6 +297,13 @@
         askConfirm(ev);
         break;
       case 'done': {
+        if (ev.quiet) { // a local action like "пауза" or "следующий трек": no answer card, just a soft tick
+          busy = false;
+          window.Sounds.play('done');
+          Voice.idle();
+          setView('idle');
+          break;
+        }
         busy = false;
         lastAnswer = (ev.text || streamText || '').trim() || 'Готово.';
         showAnswer(lastAnswer);
@@ -278,13 +339,20 @@
   });
 
   // ── notifications & timers ──────────────────────────────
-  const NOTIFY_ICONS = { info: 'ℹ️', error: '⚠️', update: '⬆️', timer: '⏰', 'timer-set': '⏱️', model: '🎙️' };
+  const NOTIFY_ICONS = { info: 'ℹ️', error: '⚠️', update: '⬆️', timer: '⏰', 'timer-set': '⏱️', model: '🎙️', printer: '🖨️', battery: '🔋' };
 
   function notify(n) {
     if (window.__setStowed && (n.kind === 'timer' || n.kind === 'update')) window.__setStowed(false);
     if (n.kind === 'timer-set' && n.seconds) {
       timers.push({ end: Date.now() + n.seconds * 1000, text: n.text });
       if (view === 'idle') setView('idle');
+    }
+    if ((n.kind === 'printer' || n.kind === 'battery') && n.speak) {
+      if (window.__setStowed) window.__setStowed(false);
+      window.Sounds.play(n.kind === 'printer' && !n.bad ? 'timer' : 'error');
+      if (n.kind === 'printer') { el.classList.remove('squish'); void el.offsetWidth; el.classList.add('squish'); setTimeout(() => el.classList.remove('squish'), 260); }
+      if (settings.voiceReplies) setTimeout(() => speak(n.say || n.text), 900);
+      return showNotify(n, view === 'idle' || view === 'notify');
     }
     if (n.kind === 'timer') {
       timers.splice(0, timers.length, ...timers.filter((t) => t.end > Date.now() + 500));
@@ -345,6 +413,7 @@
       const ss = String(s % 60).padStart(2, '0');
       badge.textContent = `⏱ ${h ? h + ':' + String(m).padStart(2, '0') : m}:${ss}`;
     } else badge.textContent = '';
+    if (printer && el.classList.contains('has-printer') !== printerShown()) renderPrinter(printer); // "Готово" expires
     if (view === 'idle' && !hovering) setSize(...idleSize());
   }, 1000);
 
@@ -377,6 +446,8 @@
   api.onCommand((c) => {
     if (c.type === 'toggle-hidden') { setStowed(!stowed); return; }
     if (c.type === 'show') { setStowed(false); return; }
+    if (c.type === 'say') { speak(c.text); return; }
+    if (c.type === 'toggle-input' && TTS.speaking) { TTS.stop(); Voice.speakingText = ''; Voice.idle(); return; } // the hotkey also shuts him up
     if (c.type === 'toggle-input') { setStowed(false); view === 'input' ? closeInput() : openInput(); }
     if (c.type === 'open-input') { setStowed(false); openInput(); }
   });
@@ -397,6 +468,7 @@
     window.Sounds.play('wake');
     clearTimeout(collapseTimer);
     setView('listening');
+    api.warmup();
   });
   Voice.addEventListener('partial', (e) => {
     if (view !== 'listening') return;
@@ -409,7 +481,18 @@
     submit(e.detail, 'voice');
   });
   Voice.addEventListener('timeout', () => { if (view === 'listening') setView('idle'); });
-  Voice.addEventListener('interrupt', () => { TTS.stop(); });
+  // "Стоп" / "Джарвис, хватит" / the wake word while he talks or thinks.
+  Voice.addEventListener('interrupt', (e) => {
+    TTS.stop();
+    Voice.speakingText = '';
+    if (e.detail && e.detail.stop) {
+      if (busy) { api.cancel(); busy = false; }
+      window.Sounds.play('pop');
+      Voice.idle();
+      if (view === 'thinking') setView('idle');
+      else if (view === 'answer') scheduleCollapse(2500);
+    }
+  });
   Voice.addEventListener('model-download', () => notify({ kind: 'model', text: 'Скачиваю голосовую модель (~45 МБ)…' }));
   Voice.addEventListener('error', (e) => notify({ kind: 'error', text: 'Голос: ' + e.detail }));
   Voice.addEventListener('level', (e) => {
@@ -443,7 +526,7 @@
     settings = s;
     window.Sounds.setEnabled(s.sounds !== false);
     applyTheme(await api.getTheme());
-    Voice.configure({ micDeviceId: s.micDeviceId, language: s.language, wakeEnabled: s.wakeEnabled, wakeWord: s.wakeWord });
+    Voice.configure({ micDeviceId: s.micDeviceId, language: s.language, wakeEnabled: s.wakeEnabled, wakeWord: s.wakeWord, speechDefect: !!s.speechDefect });
     if (!s.wakeEnabled) micDot.className = 'dot mic-dot';
   }
 

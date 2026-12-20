@@ -33,6 +33,25 @@
     .replace(/[аоэыеяи]/g, 'а')
     .replace(/с$|ц$|з$/, 'с');
 
+  // Said while Jarvis is talking or thinking: stop right away.
+  const STOP_WORDS = /^(стоп|хватит|замолчи|помолчи|молчи|тихо|тише тише|достаточно|отмена|отмени|прекрати|заткнись|всё|все хватит|ладно хватит|понял|спасибо хватит|stop)$/;
+  const STOP_ANYWHERE = /(^|\s)(стоп|хватит|замолчи|помолчи|прекрати|заткнись)(\s|$)/;
+
+  // Speech-defect mode: hissing sounds (lisp), р/л/в/г/й (burr) and vowel shades collapse,
+  // but the first sound class still has to match, so «сервис» or «давид» don't wake him.
+  const defectSkeleton = (t) => t
+    .replace(/[ьъ]/g, '')
+    .replace(/дж|дз|j/g, 'ж')
+    .replace(/[жзшщчц]/g, 'ж')
+    .replace(/[рлвгй]/g, 'р')
+    .replace(/[аяо]/g, 'а')
+    .replace(/[еэиыю]/g, 'е')
+    .replace(/[сжз]$/, 'с')
+    .replace(/(.)\1+/g, '$1');
+
+  // Real words that sound close to «Джарвис» but must not wake him.
+  const WAKE_STOPLIST = new Set(['жалеешь', 'жалеет', 'гарри', 'дарвин', 'давид', 'сервис', 'жарко', 'жалко', 'джинсы', 'зависть', 'запись', 'дарить', 'жаркий']);
+
   class Voice extends EventTarget {
     constructor() {
       super();
@@ -47,6 +66,22 @@
       this.cfg = {};
       this.paused = false;
       this.pushToTalk = false;
+      this.speakingText = ''; // what Jarvis is saying right now, so his own voice never "wakes" him
+    }
+
+    // True if the heard words are mostly Jarvis's own speech coming back through the speakers.
+    isEcho(text) {
+      if (!this.speakingText) return false;
+      const said = new Set(this.speakingText.toLowerCase().split(/\s+/).map(norm).filter(Boolean));
+      const heard = text.toLowerCase().split(/\s+/).map(norm).filter(Boolean);
+      if (heard.length < 2) return false;
+      const hits = heard.filter((w) => said.has(w)).length;
+      return hits / heard.length >= 0.6;
+    }
+
+    isStop(text) {
+      const t = text.toLowerCase().replace(/ё/g, 'е').replace(/[^\p{L}\s]/gu, '').trim();
+      return STOP_WORDS.test(t) || (t.split(/\s+/).length <= 4 && STOP_ANYWHERE.test(t));
     }
 
     emit(type, detail) { this.dispatchEvent(new CustomEvent(type, { detail })); }
@@ -58,7 +93,7 @@
     }
 
     isWake(t) {
-      if (t.length < 3) return false;
+      if (t.length < 3 || WAKE_STOPLIST.has(t)) return false;
       const words = this.wakeWords();
       for (const [k, w] of words.entries()) {
         if (t === w) return true;
@@ -70,7 +105,16 @@
       }
       const sk = skeleton(this.wakeWords()[0]);
       const st = skeleton(t);
-      return sk.length >= 4 && st[0] === sk[0] && Math.abs(st.length - sk.length) <= 1 && lev(st, sk) <= 1;
+      if (sk.length >= 4 && st[0] === sk[0] && Math.abs(st.length - sk.length) <= 1 && lev(st, sk) <= 1) return true;
+      if (this.cfg.speechDefect) {
+        // Looser: compare coarse sound skeletons of every variant, allowing two slips.
+        const dt = defectSkeleton(t);
+        for (const w of words) {
+          const dw = defectSkeleton(w);
+          if (dw.length >= 5 && dt.length >= 5 && dt[0] === dw[0] && dt.at(-1) === dw.at(-1) && Math.abs(dt.length - dw.length) <= 1 && lev(dt, dw) <= 1) return true;
+        }
+      }
+      return false;
     }
 
     // Returns {hit, rest} where rest is what was said after the wake word.
@@ -200,8 +244,12 @@
           if (this.state === 'awake') { this.idle(); this.emit('timeout'); }
         }, 6000);
       } else if (this.state === 'busy') {
-        // Saying the wake word while Claude talks interrupts it.
-        if (this.matchWake(text).hit) this.emit('interrupt');
+        // "Стоп" / "хватит" stops him; the wake word interrupts and listens for a new command.
+        if (this.isEcho(text)) return;
+        if (this.isStop(text)) { this.emit('interrupt', { stop: true }); return; }
+        const m = this.matchWake(text);
+        if (m.hit && this.isStop(m.rest)) { this.emit('interrupt', { stop: true }); return; }
+        if (m.hit) this.emit('interrupt', { stop: false });
       }
     }
 
@@ -218,9 +266,12 @@
         const cmd = m.hit ? m.rest : text;
         if (cmd.length > 1) this.command(cmd);
       } else if (this.state === 'busy') {
+        if (this.isEcho(text)) return;
+        if (this.isStop(text)) { this.emit('interrupt', { stop: true }); return; }
         const m = this.matchWake(text);
         if (m.hit) {
-          this.emit('interrupt');
+          if (this.isStop(m.rest)) { this.emit('interrupt', { stop: true }); return; }
+          this.emit('interrupt', { stop: false });
           if (m.rest.length > 2) this.command(m.rest);
           else this.wake(false);
         }
@@ -243,6 +294,20 @@
   }
 
   // ── Text to speech via Windows voices ──
+  // Splits a reply into sentence-sized chunks; the first one is short so speech starts quickly.
+  function splitSentences(text, max = 220) {
+    const raw = String(text).match(/[^.!?…]+[.!?…]*\s*/g) || [String(text)];
+    const out = [];
+    let cur = '';
+    for (const s of raw) {
+      if ((cur + s).length > max && cur) { out.push(cur.trim()); cur = ''; }
+      cur += s;
+      if (cur.length > (out.length ? 40 : 12)) { out.push(cur.trim()); cur = ''; }
+    }
+    if (cur.trim()) out.push(cur.trim());
+    return out.length ? out : [String(text)];
+  }
+
   const TTS = {
     speaking: false,
     voices: [],
@@ -282,28 +347,78 @@
       const token = (this.token = (this.token || 0) + 1);
       if (!voice && lang === 'ru' && window.island && window.island.ttsSynth) {
         this.speaking = true;
-        let wav = null;
-        try { wav = await window.island.ttsSynth(clean, rate); } catch { wav = null; }
-        if (token !== this.token) return; // stopped or replaced while synthesizing
-        if (wav) return this.play(wav, token);
+        // Sentence by sentence: the first one plays while the next is being synthesized.
+        const parts = splitSentences(clean);
+        const synth = (t) => window.island.ttsSynth(t, rate).catch(() => null);
+        let next = synth(parts[0]);
+        for (let i = 0; i < parts.length; i++) {
+          const wav = await next;
+          if (token !== this.token) return; // stopped or replaced
+          if (!wav) {
+            if (i === 0) { this.speaking = false; return this.speakSystem(clean, { voice, lang, rate, pitch }); }
+            break;
+          }
+          next = i + 1 < parts.length ? synth(parts[i + 1]) : null;
+          await this.play(wav, token);
+          if (token !== this.token) return;
+        }
         this.speaking = false;
+        return;
       }
       return this.speakSystem(clean, { voice, lang, rate, pitch });
     },
+    // Voice chain: a touch lower and slower, warm low end, clear presence, soft compression and a
+    // faint room so it sounds like a calm AI butler rather than a dry recording.
+    chain() {
+      if (this.fx) return this.fx;
+      const ctx = new AudioContext();
+      const hp = Object.assign(ctx.createBiquadFilter(), { type: 'highpass' }); hp.frequency.value = 75;
+      const warm = Object.assign(ctx.createBiquadFilter(), { type: 'lowshelf' }); warm.frequency.value = 200; warm.gain.value = 3;
+      const mud = Object.assign(ctx.createBiquadFilter(), { type: 'peaking' }); mud.frequency.value = 450; mud.Q.value = 1.1; mud.gain.value = -1.5;
+      const presence = Object.assign(ctx.createBiquadFilter(), { type: 'peaking' }); presence.frequency.value = 3000; presence.Q.value = 0.9; presence.gain.value = 2;
+      const air = Object.assign(ctx.createBiquadFilter(), { type: 'highshelf' }); air.frequency.value = 9000; air.gain.value = -2.5;
+      const comp = ctx.createDynamicsCompressor();
+      comp.threshold.value = -22; comp.knee.value = 12; comp.ratio.value = 3; comp.attack.value = 0.004; comp.release.value = 0.18;
+      const out = ctx.createGain(); out.gain.value = 1.15;
+      const wet = ctx.createGain(); wet.gain.value = 0.09;
+      const verb = ctx.createConvolver();
+      const len = Math.floor(ctx.sampleRate * 0.45);
+      const ir = ctx.createBuffer(2, len, ctx.sampleRate);
+      for (let c = 0; c < 2; c++) {
+        const d = ir.getChannelData(c);
+        for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 3.2);
+      }
+      verb.buffer = ir;
+      hp.connect(warm).connect(mud).connect(presence).connect(air).connect(comp);
+      comp.connect(out);
+      comp.connect(verb).connect(wet).connect(out);
+      out.connect(ctx.destination);
+      this.fx = { ctx, input: hp };
+      return this.fx;
+    },
     play(wav, token) {
-      return new Promise((resolve) => {
-        const url = URL.createObjectURL(new Blob([wav], { type: 'audio/wav' }));
-        const a = new Audio(url);
-        // A slightly lower, calmer delivery: play a touch slower without preserving pitch.
-        a.preservesPitch = false;
-        a.playbackRate = 0.96;
-        this.audio = a;
-        this.speaking = true;
-        const end = () => { URL.revokeObjectURL(url); if (this.audio === a) { this.audio = null; this.speaking = false; } resolve(); };
-        a.onended = a.onerror = end;
-        a.onpause = () => { if (a.currentTime < a.duration) end(); };
-        a.play().catch(end);
-        if (token !== this.token) a.pause();
+      return new Promise(async (resolve) => {
+        try {
+          const { ctx, input } = this.chain();
+          if (ctx.state === 'suspended') await ctx.resume();
+          const buf = await ctx.decodeAudioData(wav.buffer ? wav.buffer.slice(wav.byteOffset, wav.byteOffset + wav.byteLength) : wav);
+          if (token !== this.token) return resolve();
+          const src = ctx.createBufferSource();
+          src.buffer = buf;
+          src.playbackRate.value = 0.965; // slightly deeper and calmer
+          const g = ctx.createGain();
+          g.gain.setValueAtTime(0, ctx.currentTime);
+          g.gain.linearRampToValueAtTime(1, ctx.currentTime + 0.012); // no click at the start
+          src.connect(g).connect(input);
+          this.audio = { pause: () => { try { g.gain.setTargetAtTime(0, ctx.currentTime, 0.015); src.stop(ctx.currentTime + 0.06); } catch { /* done */ } } };
+          this.speaking = true;
+          src.onended = () => { if (this.audio && this.audio.src === src) this.audio = null; resolve(); };
+          this.audio.src = src;
+          src.start();
+        } catch (e) {
+          console.error('tts play', e);
+          resolve();
+        }
       });
     },
     speakSystem(clean, { voice, lang = 'ru', rate = 1, pitch = 0.9 } = {}) {

@@ -15,6 +15,7 @@
       <a data-section="voice"><span>🎙️</span>Голос и микрофон</a>
       <a data-section="look"><span>🎨</span>Внешний вид</a>
       <a data-section="control"><span>🕹️</span>Управление ПК</a>
+      <a data-section="printer"><span>🖨️</span>3D-принтер</a>
       <a data-section="memory"><span>🧠</span>Память</a>
       <a data-section="about"><span>ℹ️</span>О программе</a>
     </nav>
@@ -78,6 +79,10 @@
             <input type="checkbox" class="switch" data-key="wakeEnabled" />
           </div>
           <div class="row">
+            <div><label>Дефект речи</label><small class="hint">Джарвис будет терпимее к картавости, шепелявости и проглоченным звукам в имени и командах. Иногда может откликаться по ошибке.</small></div>
+            <input type="checkbox" class="switch" data-key="speechDefect" />
+          </div>
+          <div class="row">
             <div><label>Слово для вызова</label><small class="hint">По умолчанию «Джарвис». Понимает и неточное произношение: «Жарвис», «Джавис», «Дзярвис», картавое «Джагвис» и т.п.</small></div>
             <input type="text" data-key="wakeWord" class="short" />
           </div>
@@ -95,6 +100,19 @@
             <select id="mic" data-key="micDeviceId"></select>
           </div>
           <div class="meter"><i id="meter"></i></div>
+        </div>
+        <div class="card">
+          <div class="row">
+            <div><label>Как Джарвис тебя слышит</label><small class="hint">Последние фразы, которые он распознал. Если он слышит слово неправильно (например, «стрим» вместо «стим»), нажми «Исправить», и он запомнит.</small></div>
+          </div>
+          <div id="heardList" class="heard"></div>
+          <div id="fixList" class="heard"></div>
+          <div class="row fix-add">
+            <input type="text" id="fixHeard" placeholder="Слышит" />
+            <span class="arrow">→</span>
+            <input type="text" id="fixMeant" placeholder="Правильно" />
+            <button id="fixAdd" class="btn">Добавить</button>
+          </div>
         </div>
         <div class="card">
           <div class="row">
@@ -159,6 +177,52 @@
           </div>
         </div>
         <p class="note">В играх в режиме «Полный экран (эксклюзивный)» Windows не показывает поверх окна ничего. Ставь «Оконный без рамки» — тогда островок и панели видны прямо в игре. Джарвис не использует читы и не трогает память игр.</p>
+      </section>
+
+      <!-- 3D PRINTER -->
+      <section id="printer" class="page">
+        <h1>3D-принтер</h1>
+        <p class="note">Пока идёт печать, на островке крутится кольцо с процентами и временем, а при наведении видны слой и температуры. Когда печать закончится или встанет, Джарвис скажет. Спрашивай: «Джарвис, как там печать?», «сколько осталось?», «поставь печать на паузу».</p>
+        <div class="card">
+          <div class="row">
+            <div><label>Принтер</label><small class="hint">Принтер и компьютер должны быть в одной сети.</small></div>
+            <select id="printerType" data-key="printerType">
+              <option value="none">Нет</option>
+              <option value="bambu">Bambu Lab (A1, P1, X1, H2)</option>
+              <option value="moonraker">Klipper / Moonraker (Creality K1, Sovol, Voron, Elegoo…)</option>
+              <option value="octoprint">OctoPrint</option>
+              <option value="prusalink">Prusa (MK4, MINI, XL, Core One)</option>
+            </select>
+          </div>
+          <div class="row printer-field">
+            <div><label>IP-адрес</label><small class="hint" id="printerHostHint">Его видно на экране принтера в настройках сети.</small></div>
+            <input type="text" data-key="printerHost" placeholder="192.168.1.50" />
+          </div>
+          <div class="row printer-field p-bambu">
+            <div><label>Серийный номер</label><small class="hint">Bambu Studio → Устройство, или на экране принтера в «Настройках».</small></div>
+            <input type="text" data-key="printerSerial" placeholder="01P00A123456789" />
+          </div>
+          <div class="row printer-field p-prusalink">
+            <div><label>Логин PrusaLink</label><small class="hint">Обычно maker.</small></div>
+            <input type="text" data-key="printerUser" class="short" placeholder="maker" />
+          </div>
+          <div class="row printer-field">
+            <div><label id="printerKeyLabel">Код доступа</label><small class="hint" id="printerKeyHint"></small></div>
+            <div class="inline">
+              <input type="password" id="printerKey" placeholder="••••••••" autocomplete="off" />
+              <button class="btn" id="savePrinterKey">Сохранить</button>
+            </div>
+          </div>
+          <div class="row printer-field">
+            <div><label>Имя</label><small class="hint">Как Джарвис будет его называть. Можно оставить пустым.</small></div>
+            <input type="text" data-key="printerName" class="short" placeholder="Бамбук" />
+          </div>
+          <div class="row printer-field">
+            <div><label>Проверка связи</label><small class="hint" id="printerState"></small></div>
+            <button class="btn" id="testPrinter">Проверить</button>
+          </div>
+        </div>
+        <p class="note p-bambu-note">Bambu Lab: на новых прошивках сторонние программы видят принтер только в режиме «Только LAN» с включённым «Режимом разработчика» (Настройки → Сеть на экране принтера). Код доступа показан там же.</p>
       </section>
 
       <!-- MEMORY -->

@@ -5,6 +5,7 @@ const { spawn } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { prepare } = require('./ttsText');
 
 const VOICE = 'ru_RU-ruslan-medium';
 const BASE = 'https://huggingface.co/rhasspy/piper-voices/resolve/main/ru/ru_RU/ruslan/medium/';
@@ -20,6 +21,8 @@ let proc = null;
 let procRate = null;
 let queue = [];
 let outDir = null;
+let idleTimer = null;
+const IDLE_MS = 90 * 1000; // Piper holds ~150 MB: stop it when Jarvis has been quiet for a while
 
 const isReady = () => fs.existsSync(modelPath()) && fs.existsSync(modelPath() + '.json') && fs.existsSync(piperExe());
 const status = () => ({ ready: isReady(), progress, sizeMb: SIZE_MB });
@@ -74,7 +77,9 @@ function start(rate) {
   stop();
   outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jarvis-tts-'));
   const lengthScale = (1.06 / Math.max(0.5, Math.min(2, rate || 1))).toFixed(3);
-  proc = spawn(piperExe(), ['--model', modelPath(), '--output_dir', outDir, '--length_scale', lengthScale, '--sentence_silence', '0.25', '--quiet'], {
+  // Lower noise_scale / noise_w than Piper's defaults (0.667 / 0.8): steadier, cleaner delivery without wobbles.
+  proc = spawn(piperExe(), ['--model', modelPath(), '--output_dir', outDir, '--length_scale', lengthScale,
+    '--noise_scale', '0.5', '--noise_w', '0.6', '--sentence_silence', '0.22', '--quiet'], {
     cwd: path.dirname(piperExe()),
     windowsHide: true,
   });
@@ -106,10 +111,12 @@ function start(rate) {
 
 // Returns WAV bytes for the text.
 function synth(text, rate = 1) {
-  const line = String(text).replace(/[\r\n]+/g, ' ').trim();
+  const line = prepare(String(text).replace(/[\r\n]+/g, ' ')).trim();
   if (!line) return Promise.resolve(null);
   if (!isReady()) return Promise.reject(new Error('voice not ready'));
   if (!proc || procRate !== rate) start(rate);
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => { if (!queue.length) stop(); }, IDLE_MS);
   return new Promise((resolve, reject) => {
     const job = { resolve, reject };
     queue.push(job);

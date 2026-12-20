@@ -95,3 +95,12 @@ input[type="range"] { accent-color: var(--accent); width: 180px; }
 .segmented button { white-space: nowrap; }
 .hotkey { cursor: pointer; text-align: center; font-weight: 600; }
 .hotkey.recording { color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
+.heard { display: flex; flex-direction: column; gap: 6px; padding: 0 16px 8px; }
+.heard:empty { display: none; }
+.heard .item { display: flex; align-items: center; gap: 10px; font-size: 13px; }
+.heard .item span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.heard .item .btn { height: 26px; padding: 0 10px; font-size: 12px; }
+.heard .title { font-size: 12px; opacity: 0.6; margin-top: 4px; }
+.fix-add { gap: 8px; }
+.fix-add input { flex: 1; min-width: 0; }
+.fix-add .arrow { opacity: 0.6; }

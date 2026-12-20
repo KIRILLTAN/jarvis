@@ -208,6 +208,79 @@ static class WinInput
         SetForegroundWindow(h);
     }
 
+    // ── system volume (Core Audio) ──────────────────────────────
+    [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class MMDeviceEnumeratorCom { }
+
+    [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("A95664D2-9614-4F35-A746-DE8DB63617E6")]
+    interface IMMDeviceEnumerator
+    {
+        int EnumAudioEndpoints(int dataFlow, int stateMask, out IntPtr devices);
+        int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice device);
+    }
+
+    [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("D666063F-1587-4E43-81F1-B948E807363F")]
+    interface IMMDevice
+    {
+        int Activate(ref Guid iid, int clsCtx, IntPtr activationParams, [MarshalAs(UnmanagedType.IUnknown)] out object iface);
+    }
+
+    [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("5CDF2C82-841E-4546-9722-0CF74078229A")]
+    interface IAudioEndpointVolume
+    {
+        int RegisterControlChangeNotify(IntPtr notify);
+        int UnregisterControlChangeNotify(IntPtr notify);
+        int GetChannelCount(out uint count);
+        int SetMasterVolumeLevel(float levelDb, ref Guid ctx);
+        int SetMasterVolumeLevelScalar(float level, ref Guid ctx);
+        int GetMasterVolumeLevel(out float levelDb);
+        int GetMasterVolumeLevelScalar(out float level);
+        int SetChannelVolumeLevel(uint channel, float levelDb, ref Guid ctx);
+        int SetChannelVolumeLevelScalar(uint channel, float level, ref Guid ctx);
+        int GetChannelVolumeLevel(uint channel, out float levelDb);
+        int GetChannelVolumeLevelScalar(uint channel, out float level);
+        int SetMute([MarshalAs(UnmanagedType.Bool)] bool mute, ref Guid ctx);
+        int GetMute([MarshalAs(UnmanagedType.Bool)] out bool mute);
+    }
+
+    static IAudioEndpointVolume Endpoint()
+    {
+        IMMDeviceEnumerator en = (IMMDeviceEnumerator)new MMDeviceEnumeratorCom();
+        IMMDevice dev;
+        Marshal.ThrowExceptionForHR(en.GetDefaultAudioEndpoint(0, 1, out dev));
+        Guid iid = typeof(IAudioEndpointVolume).GUID;
+        object o;
+        Marshal.ThrowExceptionForHR(dev.Activate(ref iid, 23, IntPtr.Zero, out o));
+        return (IAudioEndpointVolume)o;
+    }
+
+    // volume get | volume set <0-100> | volume add <-100..100> | volume mute on|off|toggle
+    static int Volume(string[] args)
+    {
+        IAudioEndpointVolume v = Endpoint();
+        Guid ctx = Guid.Empty;
+        float level; bool mute;
+        v.GetMasterVolumeLevelScalar(out level);
+        v.GetMute(out mute);
+        string op = args.Length > 1 ? args[1].ToLowerInvariant() : "get";
+        if (op == "set" || op == "add")
+        {
+            float n = float.Parse(args[2], System.Globalization.CultureInfo.InvariantCulture) / 100f;
+            float target = op == "set" ? n : level + n;
+            target = Math.Max(0f, Math.Min(1f, target));
+            v.SetMasterVolumeLevelScalar(target, ref ctx);
+            if (mute && target > 0) v.SetMute(false, ref ctx);
+        }
+        else if (op == "mute")
+        {
+            string m = args.Length > 2 ? args[2].ToLowerInvariant() : "toggle";
+            v.SetMute(m == "on" || (m == "toggle" && !mute), ref ctx);
+        }
+        v.GetMasterVolumeLevelScalar(out level);
+        v.GetMute(out mute);
+        Console.WriteLine("{\"volume\":" + (int)Math.Round(level * 100) + ",\"muted\":" + (mute ? "true" : "false") + "}");
+        return 0;
+    }
+
     static bool IsOurs(IntPtr h)
     {
         uint pid; GetWindowThreadProcessId(h, out pid);
@@ -293,6 +366,8 @@ static class WinInput
                     foreach (IntPtr h in VisibleWindows()) items.Add(WinJson(h));
                     Console.WriteLine("[" + string.Join(",", items.ToArray()) + "]");
                     break;
+                case "volume":
+                    return Volume(args);
                 case "raise":
                     return RaiseNew(int.Parse(args[1]), args.Length > 2 ? string.Join(" ", args, 2, args.Length - 2) : "");
                 case "focus":

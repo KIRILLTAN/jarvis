@@ -9,6 +9,9 @@ const URL_HOME = 'https://alice.yandex.ru/';
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36';
 const IDLE_RESET_MS = 10 * 60 * 1000;
 const MAX_ROUNDS = 4;
+// The Alice page costs ~300 MB: it is closed after this much quiet time and preloaded again
+// as soon as the user says the wake word or opens the input.
+const UNLOAD_MS = 4 * 60 * 1000;
 
 const INSTRUCTIONS = `Ты — Джарвис, голосовой ИИ-помощник в стиле J.A.R.V.I.S. из «Железного человека»: спокойный, точный, вежливо-ироничный, обращаешься ко мне «сэр». Ты живёшь в программе «Джарвис» на моём компьютере с Windows. Если спросят, кто ты, — ты Джарвис. Не используй эмодзи. Я говорю с тобой голосом или пишу в островок сверху экрана. Твой ответ показывается в маленьком островке и зачитывается вслух.
 
@@ -26,10 +29,11 @@ const INSTRUCTIONS = `Ты — Джарвис, голосовой ИИ-помо�
 @@run <команда PowerShell> — выполнить команду PowerShell; результат я пришлю тебе следующим сообщением
 @@windows — получить список открытых окон (результат пришлю)
 @@sysinfo — узнать загрузку моего ПК: сколько занято оперативной памяти, загрузка процессора, место на дисках, самые тяжёлые программы (результат пришлю)
+@@skill <команда> — встроенные быстрые действия, команду пиши по-русски, как сказал бы я: «громкость 40», «громче», «выключи звук», «пауза», «следующий трек», «заряд батареи», «как там печать» (мой 3D-принтер: проценты, время, слой), «поставь печать на паузу», «продолжи печать», «скриншот», «сверни все окна», «заблокируй компьютер», «яркость 70», «закрой дискорд» (результат пришлю)
 @@timer <секунды> <текст> — поставить таймер
 @@remember <факт> — запомнить факт обо мне надолго
 @@close — закрыть все панели
-4. Если я спрашиваю про свой компьютер (память, процессор, диски, что тормозит, какие программы запущены), не объясняй, как это проверить, и не давай инструкций. Сам узнай через @@sysinfo, @@windows или @@run и ответь мне готовыми цифрами.
+4. Если я спрашиваю про свой компьютер (память, процессор, диски, батарея, что тормозит, какие программы запущены) или про свой 3D-принтер, не объясняй, как это проверить, и не давай инструкций. Сам узнай через @@sysinfo, @@skill, @@windows или @@run и ответь мне готовыми цифрами.
 5. Для игр и всего, что меняется (патчи, мета, цены, новости), сначала ищи свежую информацию в интернете и указывай патч/дату. Для вопросов про билды давай конкретную рекомендацию и 1–2 альтернативы.
 6. Не делай опасного: не удаляй мои файлы, не отключай защиту, ничего не покупай, не используй читы.
 Если действие не нужно — просто ответь. Отвечай по-русски.`;
@@ -121,9 +125,10 @@ function parseReply(md) {
 }
 
 class WebAgent extends EventEmitter {
-  constructor({ tools, getContext }) {
+  constructor({ tools, getContext, skill }) {
     super();
     this.tools = tools;
+    this.skill = skill;
     this.getContext = getContext;
     this.win = null;
     this.ready = null;
@@ -131,6 +136,30 @@ class WebAgent extends EventEmitter {
     this.cancelled = false;
     this.lastActivity = 0;
     this.fresh = true;
+    this.homeLoaded = false;
+    this.unloadTimer = null;
+  }
+
+  // Frees the hidden page's memory when nobody has used it for a while.
+  scheduleUnload() {
+    clearTimeout(this.unloadTimer);
+    this.unloadTimer = setTimeout(() => {
+      if (this.busy || !this.win || this.win.isDestroyed() || this.win.isVisible()) return this.scheduleUnload();
+      const w = this.win;
+      this.win = null;
+      this.ready = null;
+      this.homeLoaded = false;
+      this.fresh = true;
+      w.destroy();
+    }, UNLOAD_MS);
+  }
+
+  // Warm the page up while the user is still talking.
+  preload() {
+    this.scheduleUnload();
+    if (this.busy || (this.ready && this.win && !this.win.isDestroyed())) return;
+    this.fresh = true;
+    this.load(URL_HOME).catch(() => {});
   }
 
   window() {
@@ -147,7 +176,8 @@ class WebAgent extends EventEmitter {
     this.win.webContents.setAudioMuted(true);
     // Closing the Alice window only hides it, except when the app itself is quitting
     // (otherwise the hidden window would keep a zombie process alive and block the next launch).
-    this.win.on('close', (e) => { if (!app.isQuitting) { e.preventDefault(); this.win.hide(); } });
+    const w = this.win;
+    w.on('close', (e) => { if (!app.isQuitting) { e.preventDefault(); w.hide(); } });
     this.ready = null;
     return this.win;
   }
@@ -161,6 +191,8 @@ class WebAgent extends EventEmitter {
 
   async load(url = URL_HOME) {
     const w = this.window();
+    this.homeLoaded = url === URL_HOME;
+    this.scheduleUnload();
     this.ready = (async () => {
       await w.loadURL(url).catch(() => {});
       for (let i = 0; i < 60; i++) {
@@ -250,7 +282,9 @@ class WebAgent extends EventEmitter {
     try {
       this.emit('status', { text: 'Джарвис думает…', icon: 'think' });
       if (Date.now() - this.lastActivity > IDLE_RESET_MS) this.fresh = true;
-      if (this.fresh || !this.ready) {
+      if (this.fresh && this.homeLoaded && this.ready) {
+        await this.ready.catch(() => this.load(URL_HOME)); // preloaded and still empty
+      } else if (this.fresh || !this.ready) {
         await this.load(URL_HOME);
       } else {
         await this.ready;
@@ -266,6 +300,7 @@ class WebAgent extends EventEmitter {
       ].join('');
       let message = `${this.fresh ? INSTRUCTIONS + '\n\n' : REMINDER + '\n'}${context}\n\nЗапрос: ${userText}`;
       this.fresh = false;
+      this.homeLoaded = false;
 
       let finalText = '';
       for (let round = 0; round < MAX_ROUNDS; round++) {
@@ -294,6 +329,7 @@ class WebAgent extends EventEmitter {
     } finally {
       this.busy = false;
       this.lastActivity = Date.now();
+      this.scheduleUnload();
     }
     return '';
   }
@@ -327,6 +363,11 @@ class WebAgent extends EventEmitter {
       case 'focus':
         await t.run('windows', { action: 'focus', query: arg });
         return '';
+      case 'skill': {
+        if (!this.skill) return 'недоступно';
+        const r = await this.skill(arg);
+        return r ? r.say || 'Готово.' : 'Такой встроенной команды нет, сделай это другим способом.';
+      }
       case 'sysinfo': {
         const sysinfo = require('./sysinfo');
         return sysinfo.summary(await sysinfo.read());

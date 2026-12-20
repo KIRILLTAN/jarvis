@@ -147,6 +147,77 @@ html, body {
 @keyframes breathe { 50% { transform: scale(0.6); opacity: 0.5; } }
 .idle-badge { font-size: 11px; font-weight: 600; color: var(--island-dim); font-variant-numeric: tabular-nums; }
 
+/* ── 3D printer live activity ── */
+.view[data-name="idle"] { bottom: auto; height: min(var(--h), 38px); }
+.printer-live {
+  --p-a: var(--accent);
+  --p-b: var(--accent-2);
+  display: none;
+  align-items: center;
+  gap: 7px;
+  position: relative;
+  margin-left: 2px;
+  margin-right: auto;
+  font-variant-numeric: tabular-nums;
+}
+#island.has-printer .printer-live { display: flex; flex: 1; margin-right: 0; animation: popIn 520ms var(--spring-bouncy) both; }
+#island.has-printer .idle-spacer { display: none; }
+#island.has-printer .idle-badge:not(:empty) { margin-left: 10px; }
+.printer-live .ppct { margin-left: auto; } /* ring on the left, numbers on the right, like a live activity */
+@keyframes popIn { from { opacity: 0; transform: scale(0.6); } to { opacity: 1; transform: scale(1); } }
+.pring { width: 22px; height: 22px; transform: rotate(-90deg); overflow: visible; flex: none; }
+.pring circle { fill: none; stroke-width: 2.6; }
+.pring .track { stroke: color-mix(in srgb, var(--island-fg) 14%, transparent); }
+.pring .bar {
+  stroke: url(#pgrad);
+  stroke-linecap: round;
+  stroke-dasharray: var(--pp, 0) 100;
+  transition: stroke-dasharray 900ms var(--spring-island);
+  filter: drop-shadow(0 0 3px color-mix(in srgb, var(--p-a) 60%, transparent));
+}
+#island.printer-printing .pring .bar { animation: ringGlow 2.4s ease-in-out infinite; }
+@keyframes ringGlow { 50% { filter: drop-shadow(0 0 6px color-mix(in srgb, var(--p-b) 85%, transparent)); } }
+/* tiny layers being laid down in the middle of the ring */
+.playerz { position: absolute; left: 6px; top: 50%; width: 10px; height: 9px; transform: translateY(-50%); display: flex; flex-direction: column-reverse; gap: 1px; }
+.playerz i { display: block; height: 2.3px; border-radius: 2px; background: linear-gradient(90deg, var(--p-a), var(--p-b)); transform-origin: left; transform: scaleX(0); }
+#island.printer-printing .playerz i { animation: layer 2.4s ease-in-out infinite; }
+#island.printer-printing .playerz i:nth-child(2) { animation-delay: 0.4s; }
+#island.printer-printing .playerz i:nth-child(3) { animation-delay: 0.8s; }
+@keyframes layer { 0% { transform: scaleX(0); opacity: 1; } 30%, 75% { transform: scaleX(1); opacity: 1; } 100% { transform: scaleX(1); opacity: 0; } }
+#island.printer-paused .playerz i { transform: scaleX(1); opacity: 0.55; }
+#island.printer-paused .printer-live { --p-a: #ff9f0a; --p-b: #ffd60a; }
+#island.printer-error .printer-live { --p-a: #ff453a; --p-b: #ff375f; }
+#island.printer-finished .printer-live { --p-a: #30d158; --p-b: #66d4cf; }
+#island.printer-preparing .pring .bar { stroke-dasharray: 22 100; animation: prep 1.2s linear infinite; transform-origin: 12px 12px; }
+@keyframes prep { to { transform: rotate(360deg); } }
+.pcheck { position: absolute; left: 0; top: 50%; width: 22px; height: 22px; transform: translateY(-50%) scale(0.4); opacity: 0; fill: none; stroke: #30d158; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; transition: transform 500ms var(--spring-bouncy), opacity 200ms; }
+#island.printer-finished .pcheck { opacity: 1; transform: translateY(-50%) scale(1); }
+#island.printer-finished .playerz, #island.printer-error .playerz { opacity: 0; }
+.ppct { font-size: 12.5px; font-weight: 650; letter-spacing: -0.2px; }
+.pleft { font-size: 11px; font-weight: 600; color: var(--island-dim); }
+.printer-details {
+  position: absolute;
+  left: 16px; right: 16px; top: 42px;
+  opacity: 0;
+  transform: translateY(-6px);
+  filter: blur(6px);
+  transition: opacity 220ms ease, transform 380ms var(--spring-snappy), filter 260ms ease;
+  pointer-events: none;
+}
+#island.has-printer.hover-idle .printer-details { opacity: 1; transform: none; filter: none; transition-delay: 80ms; }
+.pd-top { display: flex; align-items: baseline; gap: 10px; font-size: 13px; font-weight: 600; }
+.pd-file { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pd-pct { font-variant-numeric: tabular-nums; color: var(--island-dim); font-size: 12px; }
+.pd-bar { position: relative; height: 5px; margin: 7px 0 7px; border-radius: 3px; overflow: hidden; background: color-mix(in srgb, var(--island-fg) 12%, transparent); }
+.pd-bar i { position: absolute; inset: 0 auto 0 0; width: var(--pw, 0%); border-radius: inherit; background: linear-gradient(90deg, var(--p-a, var(--accent)), var(--p-b, var(--accent-2))); transition: width 900ms var(--spring-island); overflow: hidden; }
+.pd-bar i::after { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, rgba(255,255,255,0.55), transparent); transform: translateX(-100%); }
+#island.printer-printing .pd-bar i::after { animation: sheen 1.8s ease-in-out infinite; }
+@keyframes sheen { to { transform: translateX(100%); } }
+#island.printer-paused .printer-details { --p-a: #ff9f0a; --p-b: #ffd60a; }
+#island.printer-finished .printer-details { --p-a: #30d158; --p-b: #66d4cf; }
+#island.printer-error .printer-details { --p-a: #ff453a; --p-b: #ff375f; }
+.pd-info { font-size: 11.5px; color: var(--island-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+
 /* orb */
 .orb {
   position: relative;

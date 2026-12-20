@@ -1,15 +1,20 @@
 // Jarvis — main process.
 const {
   app, BrowserWindow, Menu, Tray, globalShortcut, ipcMain, nativeImage, nativeTheme,
-  net, protocol, screen, session, shell, systemPreferences,
+  net, powerMonitor, protocol, screen, session, shell, systemPreferences,
 } = require('electron');
 const path = require('path');
 const { pathToFileURL } = require('url');
 const { Settings } = require('./settings');
 const { Agent } = require('./agent');
 const { WebAgent } = require('./webAgent');
+
+// Memory: no spare renderer process kept warm "just in case", and no unused media features.
+app.commandLine.appendSwitch('disable-features', 'SpareRendererForSitePerProcess,MediaSessionService,HardwareMediaKeyHandling,WebRtcHideLocalIpsWithMdns');
 const apps = require('./apps');
 const sysinfo = require('./sysinfo');
+const skills = require('./skills');
+const { PrinterMonitor } = require('./printer');
 const { ToolRunner, runHelper } = require('./tools');
 const voiceModel = require('./voiceModel');
 const neuralVoice = require('./neuralVoice');
@@ -52,6 +57,7 @@ let tray;
 let claudeAgent;
 let webAgent;
 let tools;
+let printer;
 let pendingConfirms = new Map();
 let confirmSeq = 0;
 
@@ -236,7 +242,7 @@ function setupAgent() {
     }
   };
   claudeAgent = new Agent({ settings, tools, getContext });
-  webAgent = new WebAgent({ tools, getContext });
+  webAgent = new WebAgent({ tools, getContext, skill: (text) => skills.handle(text, { ui: tools.ui, printer, settings }) });
   for (const a of [claudeAgent, webAgent]) {
     for (const ev of ['status', 'delta', 'text', 'done', 'error', 'cancelled', 'new-step', 'reset']) {
       a.on(ev, (data) => send('agent:event', { type: ev, ...(typeof data === 'string' ? { text: data } : data || {}) }));
@@ -247,6 +253,40 @@ function setupAgent() {
 // The active brain: free Alice web chat by default, Claude API when chosen in settings.
 function agent() {
   return settings.get('provider') === 'claude' ? claudeAgent : webAgent;
+}
+
+// Finished / paused / failed prints: ring, show and say it, even if the island is hidden.
+function onPrinterEvent({ kind, status }) {
+  const name = printer.name();
+  const file = status.file ? `: ${status.file}` : '';
+  const say = {
+    finished: `Печать завершена${file}. Можно снимать модель, сэр.`,
+    paused: 'Печать на паузе, сэр.',
+    error: `Сэр, на принтере проблема${status.error ? `: ${status.error}` : ''}.`,
+    started: `${name} начал печать${file}.`,
+  }[kind];
+  if (!say) return;
+  if (kind === 'started') { send('island:notify', { kind: 'info', text: say }); return; }
+  send('island:notify', { kind: 'printer', text: say, say, speak: true, bad: kind !== 'finished' });
+}
+
+// Laptop battery: warn at 20 % and 10 % while unplugged. Only reads the battery when on battery power.
+let batteryWarned = 100;
+async function watchBattery() {
+  setTimeout(watchBattery, 120000);
+  try {
+    if (!powerMonitor.isOnBatteryPower()) { batteryWarned = 100; return; }
+    const b = await skills.battery();
+    if (!b || b.charging) { batteryWarned = 100; return; }
+    for (const level of [10, 20]) {
+      if (b.percent <= level && batteryWarned > level) {
+        batteryWarned = level;
+        const say = level === 10 ? `Сэр, заряд всего ${b.percent} %. Срочно подключите зарядку.` : `Заряд батареи ${b.percent} %, сэр. Пора подключить зарядку.`;
+        send('island:notify', { kind: 'battery', text: say, say, speak: true, bad: true });
+        break;
+      }
+    }
+  } catch (e) { console.error('battery', e.message); }
 }
 
 function formatDuration(s) {
@@ -268,12 +308,28 @@ function setupIpc() {
     island.setSkipTaskbar(true);
     if (on) { island.focus(); island.webContents.focus(); } else island.blur();
   });
+  ipcMain.handle('voice:recent', () => recentHeard.slice());
   ipcMain.on('agent:ask', async (_e, { text, source }) => {
+    if (source === 'voice') {
+      recentHeard.unshift(text);
+      recentHeard.splice(15);
+      text = applySpeechFixes(text);
+    }
     // "открой стим" and the like: launch the installed app right away, no need to ask the brain.
     try {
-      const name = await apps.openFromCommand(text);
+      const name = await apps.openFromCommand(text, { loose: !!settings.get('speechDefect') });
       if (name) { send('agent:event', { type: 'done', text: `Открываю ${name}, сэр.`, source }); return; }
     } catch (e) { console.error('apps', e); }
+    // Time, battery, volume, music, timers, screenshots, the 3D printer…: answered right here.
+    try {
+      const r = await skills.handle(text, { ui: tools.ui, printer, settings });
+      if (r) {
+        if (r.panel) send('panel:show', { id: `skill-${r.skill}`, icon: '✨', size: 'normal', ...r.panel });
+        if (r.openSettings) setTimeout(() => openSettings(r.openSettings), 900);
+        send('agent:event', r.say ? { type: 'done', text: r.say, source } : { type: 'done', text: '', quiet: true, source });
+        return;
+      }
+    } catch (e) { console.error('skills', e); }
     // "сколько памяти занято": read it right here, no need to ask the brain how to check.
     if (sysinfo.isQuestion(text)) {
       try {
@@ -288,6 +344,7 @@ function setupIpc() {
   });
   ipcMain.on('agent:cancel', () => agent().cancel());
   ipcMain.on('alice:show', () => webAgent.show());
+  ipcMain.on('agent:warmup', () => { if (agent() === webAgent) webAgent.preload(); });
   // While the settings page records a new key, global shortcuts would swallow it: pause them.
   ipcMain.on('hotkeys:suspend', (_e, on) => { if (on) globalShortcut.unregisterAll(); else registerHotkey(); });
   ipcMain.on('agent:reset', () => agent().reset());
@@ -312,7 +369,12 @@ function setupIpc() {
     try { return await neuralVoice.synth(text, rate || 1); } catch (e) { console.error('tts', e.message); return null; }
   });
   ipcMain.handle('tts:status', () => neuralVoice.status());
+  ipcMain.on('tts:say', (_e, text) => send('island:command', { type: 'say', text: String(text).slice(0, 300) }));
   ipcMain.handle('tts:download', () => downloadNeuralVoice(true));
+  ipcMain.handle('printer:status', () => (printer ? printer.status : null));
+  ipcMain.handle('printer:test', async () => {
+    try { const s = await printer.test(); return { ok: true, status: s, text: require('./printer').phrase(s, printer.name()) }; } catch (e) { return { ok: false, error: e.message }; }
+  });
   ipcMain.handle('memory:list', () => memory.list());
   ipcMain.handle('memory:remove', (_e, i) => { memory.remove(i); return memory.list(); });
   ipcMain.handle('memory:clear', () => { memory.clear(); return []; });
@@ -349,6 +411,18 @@ function setupProtocol() {
     if (!file.startsWith(path.normalize(base))) return new Response('forbidden', { status: 403 });
     return net.fetch(pathToFileURL(file).toString());
   });
+}
+
+// Voice commands as recognised, newest first (shown in settings so the user can add corrections).
+const recentHeard = [];
+function applySpeechFixes(text) {
+  let out = ` ${text} `;
+  for (const f of settings.get('speechFixes') || []) {
+    if (!f || !f.heard || !f.meant) continue;
+    const re = new RegExp(`(^|[\\s,.!?])${f.heard.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=[\\s,.!?]|$)`, 'gi');
+    out = out.replace(re, (_m, pre) => pre + f.meant);
+  }
+  return out.trim();
 }
 
 // Fetches the Jarvis voice once (~63 MB) in the background; the system voice speaks meanwhile.
@@ -389,6 +463,9 @@ app.whenReady().then(() => {
   });
   session.defaultSession.setPermissionCheckHandler(() => true);
   setupAgent();
+  printer = new PrinterMonitor(settings);
+  printer.on('status', (s) => send('printer:status', s));
+  printer.on('event', onPrinterEvent);
   setupIpc();
   createIsland();
   createTray();
@@ -411,6 +488,8 @@ app.whenReady().then(() => {
 
   if (process.env.ISLAND_SELFTEST) { selfTest(process.env.ISLAND_SELFTEST); return; }
   setTimeout(() => apps.list().catch(() => {}), 4000);
+  setTimeout(() => printer.start(), 3000);
+  setTimeout(watchBattery, 20000);
   setTimeout(() => { if (settings.get('voiceReplies') && !settings.get('ttsVoice')) downloadNeuralVoice(false); }, 8000); // warm the app list so «открой стим» is instant
   if (process.env.ISLAND_QUIT_TEST) { // checks that quitting with the Alice window open really ends the process
     setTimeout(() => { webAgent.window(); setTimeout(() => app.quit(), 2000); }, 2000);
@@ -474,6 +553,27 @@ async function selfTest(dir) {
   send('island:command', { type: 'toggle-hidden' });
   await wait(200); log.push('island ' + await js("(() => { const c = getComputedStyle(document.getElementById('island')); return c.transform + ' op=' + c.opacity + ' ' + c.filter; })()")); await shot(island, '7c-show-mid');
   await wait(900); await shot(island, '7d-shown');
+  // 3D printer live activity
+  send('panel:close', { id: null });
+  send('agent:event', { type: 'cancelled' });
+  await wait(900);
+  const ps = { state: 'printing', percent: 47, remainingMin: 72, file: 'Шлем Железного человека', layer: 120, totalLayers: 300, nozzle: 220.1, nozzleTarget: 220, bed: 65, bedTarget: 65, error: '' };
+  send('printer:status', ps);
+  await wait(1400); await shot(island, '7e-printer');
+  await js("document.getElementById('island').dispatchEvent(new MouseEvent('mousemove', { bubbles: true }))");
+  await wait(1100); await shot(island, '7f-printer-hover');
+  await js("document.body.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }))");
+  send('printer:status', { ...ps, state: 'paused' });
+  await wait(1100); await shot(island, '7g-printer-paused');
+  send('printer:status', { ...ps, state: 'printing', percent: 100, remainingMin: 0 });
+  await wait(300);
+  send('printer:status', { ...ps, state: 'finished', percent: 100, remainingMin: 0 });
+  send('island:notify', { kind: 'printer', text: 'Печать завершена: Шлем Железного человека', say: '', speak: true });
+  await wait(1200); await shot(island, '7h-printer-done-notify');
+  await wait(4500); await shot(island, '7i-printer-done');
+  log.push('skill time -> ' + JSON.stringify(await skills.handle('Джарвис, который час?', { ui: tools.ui, printer, settings })));
+  log.push('skill help -> ' + JSON.stringify(await skills.handle('что ты умеешь', { ui: tools.ui, printer, settings })).slice(0, 80));
+  log.push('tts text -> ' + require('./ttsText').prepare('Занято 13,8 из 15,8 ГБ, это 87 %. Открываю Steam.'));
   const ask = await new Promise((resolve) => {
     const apps = require('./apps');
     apps.find('стим').then((b) => resolve(b ? b.app.Name : 'none')).catch((e) => resolve('err ' + e.message));
@@ -488,6 +588,9 @@ async function selfTest(dir) {
   settingsWin.webContents.send('settings:section', 'account');
   await wait(800);
   await shot(settingsWin, '9-settings-account');
+  settingsWin.webContents.send('settings:section', 'printer');
+  await wait(800);
+  await shot(settingsWin, '9b-settings-printer');
   await fsp.writeFile(path.join(dir, 'console.txt'), log.join('\n'));
   app.exit(0);
 }

@@ -10,7 +10,8 @@
     document.querySelectorAll('.sidebar a').forEach((a) => a.classList.toggle('active', a.dataset.section === section));
     document.querySelectorAll('.page').forEach((p) => p.classList.toggle('active', p.id === section));
     if (section === 'memory') loadMemory();
-    if (section === 'voice') startMeter(); else stopMeter();
+    if (section === 'printer') applyPrinterType();
+    if (section === 'voice') { startMeter(); loadHeard(); } else stopMeter();
   }
   document.querySelectorAll('.sidebar a').forEach((a) => (a.onclick = () => go(a.dataset.section)));
   api.onSettingsSection(go);
@@ -111,6 +112,40 @@
     st.textContent = r.ok ? 'Ключ работает ✓' : `Ошибка: ${r.error}`;
   };
 
+  // 3D printer
+  const PRINTER_KEY = {
+    bambu: ['Код доступа', 'Восемь символов на экране принтера: Настройки → Сеть (LAN).'],
+    moonraker: ['API-ключ', 'Обычно не нужен. Оставь пустым, если Mainsail или Fluidd открываются без пароля.'],
+    octoprint: ['API-ключ', 'OctoPrint → Настройки → Application Keys или API.'],
+    prusalink: ['Пароль PrusaLink', 'На экране принтера: Настройки → Сеть → PrusaLink.'],
+  };
+  function applyPrinterType() {
+    const t = $('#printerType').value;
+    document.querySelectorAll('.printer-field').forEach((el) => {
+      const only = [...el.classList].find((c) => c.startsWith('p-'));
+      el.style.display = t === 'none' || (only && only !== `p-${t}`) ? 'none' : '';
+    });
+    $('.p-bambu-note').style.display = t === 'bambu' ? '' : 'none';
+    const [label, hint] = PRINTER_KEY[t] || ['Ключ', ''];
+    $('#printerKeyLabel').textContent = label;
+    $('#printerKeyHint').textContent = (s.hasPrinterKey ? 'Сохранён. ' : '') + hint;
+  }
+  $('#printerType').addEventListener('change', () => setTimeout(applyPrinterType, 50));
+  $('#savePrinterKey').onclick = async () => {
+    await save({ printerKey: $('#printerKey').value.trim() });
+    $('#printerKey').value = '';
+    applyPrinterType();
+    $('#testPrinter').click();
+  };
+  $('#testPrinter').onclick = async () => {
+    const st = $('#printerState');
+    st.className = 'hint';
+    st.textContent = 'Подключаюсь…';
+    const r = await api.printerTest();
+    st.className = 'hint ' + (r.ok ? 'ok' : 'bad');
+    st.textContent = r.ok ? `Есть связь ✓ ${r.text}` : `Не получилось: ${r.error}`;
+  };
+
   // microphones
   async function loadMics() {
     try {
@@ -199,16 +234,8 @@
     const phrase = 'Добрый вечер, сэр. Джарвис к вашим услугам.';
     if (testAudio) { testAudio.pause(); testAudio = null; }
     speechSynthesis.cancel();
-    if (!s.ttsVoice && s.language !== 'en') {
-      const wav = await api.ttsSynth(phrase, s.ttsRate || 1);
-      if (wav) {
-        testAudio = new Audio(URL.createObjectURL(new Blob([wav], { type: 'audio/wav' })));
-        testAudio.preservesPitch = false;
-        testAudio.playbackRate = 0.96;
-        testAudio.play();
-        return;
-      }
-    }
+    // The island speaks it, through the same voice chain as real replies.
+    if (!s.ttsVoice && s.language !== 'en') { api.sayTest('Добрый вечер, сэр. Все системы в норме. Джарвис к вашим услугам.'); return; }
     const u = new SpeechSynthesisUtterance(s.language === 'en' ? 'Good evening, sir. Jarvis at your service.' : 'Добрый вечер, сэр. Джарвис к вашим услугам.');
     const v = speechSynthesis.getVoices().find((x) => x.name === s.ttsVoice)
       || speechSynthesis.getVoices().find((x) => x.lang.startsWith(s.language === 'en' ? 'en' : 'ru'));
@@ -216,6 +243,42 @@
     u.rate = s.ttsRate || 1;
     speechSynthesis.speak(u);
   };
+
+  // What the recogniser heard + user corrections ("стрим" -> "стим").
+  const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  async function loadHeard() {
+    const heard = await api.voiceRecent();
+    const box = $('#heardList');
+    box.innerHTML = heard.length ? '<div class="title">Недавно услышал</div>' : '';
+    for (const h of heard.slice(0, 8)) {
+      const it = document.createElement('div');
+      it.className = 'item';
+      it.innerHTML = `<span>«${esc(h)}»</span><button class="btn">Исправить</button>`;
+      it.querySelector('button').onclick = () => { $('#fixHeard').value = h; $('#fixMeant').value = h; $('#fixMeant').focus(); };
+      box.appendChild(it);
+    }
+    const fixes = s.speechFixes || [];
+    const fb = $('#fixList');
+    fb.innerHTML = fixes.length ? '<div class="title">Поправки</div>' : '';
+    fixes.forEach((f, i) => {
+      const it = document.createElement('div');
+      it.className = 'item';
+      it.innerHTML = `<span>«${esc(f.heard)}» → «${esc(f.meant)}»</span><button class="btn">Удалить</button>`;
+      it.querySelector('button').onclick = async () => { await save({ speechFixes: fixes.filter((_, j) => j !== i) }); loadHeard(); };
+      fb.appendChild(it);
+    });
+  }
+  $('#fixAdd').onclick = async () => {
+    const heard = $('#fixHeard').value.trim().toLowerCase();
+    const meant = $('#fixMeant').value.trim();
+    if (!heard || !meant || heard === meant.toLowerCase()) return;
+    const fixes = (s.speechFixes || []).filter((f) => f.heard !== heard);
+    fixes.unshift({ heard, meant });
+    await save({ speechFixes: fixes.slice(0, 100) });
+    $('#fixHeard').value = ''; $('#fixMeant').value = '';
+    loadHeard();
+  };
+  loadHeard();
 
   // memory
   async function loadMemory() {
