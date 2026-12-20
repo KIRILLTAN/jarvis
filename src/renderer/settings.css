@@ -91,3 +91,5 @@ input[type="range"] { accent-color: var(--accent); width: 180px; }
 .mem button:hover { background: var(--hover); color: #e5484d; }
 .ok { color: #30a14e !important; }
 .bad { color: #e5484d !important; }
+
+.segmented button { white-space: nowrap; }

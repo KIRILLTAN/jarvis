@@ -1,0 +1,347 @@
+// Free provider: drives the Alice web chat (alice.yandex.ru) in a hidden browser window.
+// No API key. Alice searches the web herself; PC actions come back as "@@command" lines.
+const { BrowserWindow } = require('electron');
+const { EventEmitter } = require('events');
+const os = require('os');
+const memory = require('./memory');
+
+const URL_HOME = 'https://alice.yandex.ru/';
+const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36';
+const IDLE_RESET_MS = 10 * 60 * 1000;
+const MAX_ROUNDS = 4;
+
+const INSTRUCTIONS = `Ты — голосовой помощник внутри программы «Островок» на моём компьютере с Windows. Я говорю с тобой голосом или пишу в островок сверху экрана. Твой ответ показывается в маленьком островке и зачитывается вслух.
+
+Правила ответа:
+1. Основной ответ — коротко, 1–3 предложения, без списков и ссылок, как будто говоришь вслух.
+2. Всё подробное (сборки, билды, таблицы, гайды, списки, источники) клади в панель — она появится у меня на экране:
+@@panel Заголовок панели
+(тут подробности в Markdown: заголовки, таблицы, списки)
+@@end
+3. Программа умеет делать действия на ПК. Чтобы сделать действие, напиши отдельной строкой (без кавычек и без блоков кода):
+@@open <ссылка, программа или путь> — открыть сайт/программу/папку (например @@open https://youtube.com или @@open steam://rungameid/1808500)
+@@keys <сочетание> — нажать клавиши в активном окне (например @@keys ctrl+shift+esc, @@keys volumeup, @@keys w 1500 — держать W 1,5 секунды)
+@@type <текст> — напечатать текст в активное окно
+@@focus <часть названия окна или процесса> — переключиться на окно
+@@run <команда PowerShell> — выполнить команду PowerShell; результат я пришлю тебе следующим сообщением
+@@windows — получить список открытых окон (результат пришлю)
+@@timer <секунды> <текст> — поставить таймер
+@@remember <факт> — запомнить факт обо мне надолго
+@@close — закрыть все панели
+4. Для игр и всего, что меняется (патчи, мета, цены, новости), сначала ищи свежую информацию в интернете и указывай патч/дату. Для вопросов про билды давай конкретную рекомендацию и 1–2 альтернативы.
+5. Не делай опасного: не удаляй мои файлы, не отключай защиту, ничего не покупай, не используй читы.
+Если действие не нужно — просто ответь. Отвечай по-русски.`;
+
+const REMINDER = '(Помни формат: короткий ответ для озвучки, подробности в @@panel … @@end, действия строками @@команда.)';
+
+// Runs inside the Alice page: returns the latest answer converted to Markdown.
+const EXTRACT = `(() => {
+  const msgs = [...document.querySelectorAll('.AliceChat-Message')];
+  const last = msgs[msgs.length - 1];
+  const captcha = /showcaptcha|captcha/i.test(location.href) || !!document.querySelector('.CheckboxCaptcha, .AdvancedCaptcha, form[action*="captcha"]');
+  if (!last) return { count: 0, md: '', done: false, captcha };
+  const isUser = !!last.querySelector('.MessageBubble-UserRequest, .MessageBubble-UserText') || /UserRequest/.test(last.className);
+  const toMd = (node) => {
+    if (node.nodeType === 3) return node.textContent;
+    if (node.nodeType !== 1) return '';
+    const el = node;
+    const tag = el.tagName;
+    if (/^(SVG|BUTTON|STYLE|SCRIPT|IMG)$/i.test(tag)) return '';
+    if (/Reasoning|Thinking|Spinner|Skeleton/.test(String(el.className))) return '';
+    const kids = () => [...el.childNodes].map(toMd).join('');
+    switch (tag) {
+      case 'H1': return '\\n# ' + kids().trim() + '\\n';
+      case 'H2': return '\\n## ' + kids().trim() + '\\n';
+      case 'H3': case 'H4': case 'H5': return '\\n### ' + kids().trim() + '\\n';
+      case 'P': case 'DIV': case 'SECTION': { const k = kids(); return tag === 'P' ? '\\n' + k.trim() + '\\n' : k; }
+      case 'BR': return '\\n';
+      case 'STRONG': case 'B': { const k = kids().trim(); return k ? '**' + k + '**' : ''; }
+      case 'EM': case 'I': { const k = kids().trim(); return k ? '*' + k + '*' : ''; }
+      case 'CODE': return el.closest('pre') ? kids() : '\`' + kids() + '\`';
+      case 'PRE': return '\\n\`\`\`\\n' + el.innerText.replace(/\\n$/, '') + '\\n\`\`\`\\n';
+      case 'A': {
+        if (/source-link/.test(el.getAttribute('data-testid') || '') || /_type_favicon/.test(String(el.className))) {
+          const prev = (el.previousSibling && el.previousSibling.textContent) || '';
+          return /@@\\w+\\s*$/.test(prev) ? (el.getAttribute('href') || '') : '';
+        }
+        const t = kids().trim(); const h = el.getAttribute('href') || ''; return h.startsWith('http') && t ? '[' + t + '](' + h + ')' : t; }
+      case 'UL': case 'OL': {
+        let i = 0;
+        return '\\n' + [...el.children].filter((c) => c.tagName === 'LI').map((li) => (tag === 'OL' ? (++i) + '. ' : '- ') + [...li.childNodes].map(toMd).join('').trim().replace(/\\n+/g, ' ')).join('\\n') + '\\n';
+      }
+      case 'TABLE': {
+        const rows = [...el.querySelectorAll('tr')].map((tr) => [...tr.children].map((c) => c.innerText.replace(/\\s+/g, ' ').replace(/\\|/g, '/').trim()));
+        if (!rows.length) return '';
+        const w = Math.max(...rows.map((r) => r.length));
+        const line = (r) => '| ' + Array.from({ length: w }, (_, k) => r[k] || '').join(' | ') + ' |';
+        return '\\n' + [line(rows[0]), '|' + ' --- |'.repeat(w), ...rows.slice(1).map(line)].join('\\n') + '\\n';
+      }
+      default: return kids();
+    }
+  };
+  const bubbles = [...last.querySelectorAll('.MessageBubble-Container')]
+    .filter((c) => !/_type_(richuicard|div|card)|futurisAdOnly/.test(c.className) && !c.parentElement.closest('.MessageBubble-Container'))
+    .map((c) => c.querySelector('.MessageBubble') || c);
+  const md = bubbles.map((b) => toMd(b)).join('\\n').split('\\n').filter((l) => !/^\\s*(Ответ|Отвечаю) в режиме интеллекта|^\\s*(Думаю|Ищу|Формирую ответ)/.test(l)).join('\\n').replace(/\\n{3,}/g, '\\n\\n').trim();
+  const text = last.textContent;
+  const done = /Хороший ответ|Плохой ответ/.test(text) || !!last.querySelector('[aria-label*="Хороший"], [aria-label*="Копировать"]');
+  return { count: msgs.length, md: isUser ? '' : md, done: !isUser && done, captcha, isUser };
+})()`;
+
+function parseReply(md) {
+  const lines = md.split('\n');
+  const speech = [];
+  const actions = [];
+  let panel = null;
+  for (const raw of lines) {
+    const line = raw.replace(/^\s*[-*]\s+(?=@@)/, '').replace(/^\*\*(@@.*?)\*\*$/, '$1').trim();
+    if (/^```/.test(line)) continue;
+    if (panel) {
+      if (/^@@\s*end\b/i.test(line)) { actions.push({ cmd: 'panel', title: panel.title, markdown: panel.body.join('\n').trim() }); panel = null; }
+      else panel.body.push(raw);
+      continue;
+    }
+    const m = line.match(/^@@\s*([a-z_]+)\s*(.*)$/i);
+    if (m) {
+      const cmd = m[1].toLowerCase();
+      if (cmd === 'panel' || cmd === 'show_panel') panel = { title: m[2].trim() || 'Claude', body: [] };
+      else {
+        const arg = m[2].trim().replace(/\[([^\]]*)\]\(([^)\s]+)\)/g, (_, t, h) => (cmd === 'open' ? h : t)).replace(/^`|`$/g, '');
+        actions.push({ cmd, arg });
+      }
+      continue;
+    }
+    speech.push(raw);
+  }
+  if (panel) actions.push({ cmd: 'panel', title: panel.title, markdown: panel.body.join('\n').trim(), partial: true });
+  const text = speech.join('\n').replace(/\n{2,}/g, '\n').replace(/[#*`|]/g, '').trim();
+  return { text, actions };
+}
+
+class WebAgent extends EventEmitter {
+  constructor({ tools, getContext }) {
+    super();
+    this.tools = tools;
+    this.getContext = getContext;
+    this.win = null;
+    this.ready = null;
+    this.busy = false;
+    this.cancelled = false;
+    this.lastActivity = 0;
+    this.fresh = true;
+  }
+
+  window() {
+    if (this.win && !this.win.isDestroyed()) return this.win;
+    this.win = new BrowserWindow({
+      width: 1100,
+      height: 860,
+      show: false,
+      title: 'Алиса — Claude Island',
+      autoHideMenuBar: true,
+      webPreferences: { partition: 'persist:alice', contextIsolation: true, backgroundThrottling: false },
+    });
+    this.win.webContents.setUserAgent(UA);
+    this.win.webContents.setAudioMuted(true);
+    this.win.on('close', (e) => { e.preventDefault(); this.win.hide(); });
+    this.ready = null;
+    return this.win;
+  }
+
+  show() {
+    const w = this.window();
+    if (!this.ready) this.load();
+    w.show();
+    w.focus();
+  }
+
+  async load(url = URL_HOME) {
+    const w = this.window();
+    this.ready = (async () => {
+      await w.loadURL(url).catch(() => {});
+      for (let i = 0; i < 60; i++) {
+        const ok = await this.exec("!!document.querySelector('textarea.AliceInput-Textarea')").catch(() => false);
+        if (ok) return true;
+        const cap = await this.exec('/captcha/i.test(location.href)').catch(() => false);
+        if (cap) { this.emit('status', { text: 'Яндекс просит подтвердить, что ты не робот', icon: 'tool' }); w.show(); }
+        await sleep(500);
+      }
+      throw new Error('Не удалось открыть чат Алисы. Проверь интернет.');
+    })();
+    return this.ready;
+  }
+
+  exec(code) {
+    return this.window().webContents.executeJavaScript(code, true);
+  }
+
+  reset() {
+    this.fresh = true;
+    this.ready = null;
+    this.emit('reset');
+  }
+
+  cancel() {
+    this.cancelled = true;
+    this.exec("(() => { const b = document.querySelector('[aria-label*=\"Остановить\"], [class*=\"StopButton\"]'); if (b) b.click(); })()").catch(() => {});
+  }
+
+  async send(text) {
+    const js = `(async () => {
+      const ta = document.querySelector('textarea.AliceInput-Textarea');
+      if (!ta) return false;
+      ta.focus();
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+      setter.call(ta, ${JSON.stringify(text)});
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+      await new Promise((r) => setTimeout(r, 250));
+      ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+      await new Promise((r) => setTimeout(r, 600));
+      if (ta.value) {
+        const btn = document.querySelector('button[aria-label*="Отправить"], button[class*="Send"]');
+        if (btn) btn.click();
+      }
+      return true;
+    })()`;
+    const ok = await this.exec(js);
+    if (!ok) throw new Error('Поле ввода Алисы не найдено');
+  }
+
+  // Waits for Alice's next answer, emitting the spoken part as it streams.
+  async readAnswer(prevCount) {
+    let lastMd = '';
+    this.lastEmitted = '';
+    let stableSince = Date.now();
+    const start = Date.now();
+    for (;;) {
+      if (this.cancelled) throw new Error('aborted');
+      await sleep(350);
+      const r = await this.exec(EXTRACT).catch(() => null);
+      if (!r) continue;
+      if (r.captcha) { this.window().show(); this.emit('status', { text: 'Подтверди капчу в окне Алисы', icon: 'tool' }); continue; }
+      const started = r.count > prevCount && !r.isUser;
+      if (!started || !r.md) {
+        if (!started && Date.now() - start > 60000) throw new Error('Алиса не ответила. Попробуй ещё раз.');
+        if (started && Date.now() - start > 240000) throw new Error('Алиса думает слишком долго. Попробуй ещё раз.');
+        if (started) this.emit('status', { text: 'Алиса ищет и думает…', icon: 'search' });
+        continue;
+      }
+      if (r.md !== lastMd) {
+        lastMd = r.md;
+        stableSince = Date.now();
+        const { text } = parseReply(r.md);
+        if (text && text !== this.lastEmitted) { this.lastEmitted = text; this.emit('text', { text }); }
+      }
+      const stableFor = Date.now() - stableSince;
+      if ((r.done && stableFor > 700 && lastMd) || (lastMd && stableFor > 4500)) return lastMd;
+      if (Date.now() - start > 300000) return lastMd;
+    }
+  }
+
+  async ask(userText, { source = 'text' } = {}) {
+    if (this.busy) { this.cancel(); while (this.busy) await sleep(50); }
+    this.busy = true;
+    this.cancelled = false;
+    try {
+      this.emit('status', { text: 'Открываю Алису…', icon: 'think' });
+      if (Date.now() - this.lastActivity > IDLE_RESET_MS) this.fresh = true;
+      if (this.fresh || !this.ready) {
+        await this.load(URL_HOME);
+      } else {
+        await this.ready;
+      }
+      const ctx = await this.getContext().catch(() => ({}));
+      const facts = memory.list();
+      const context = [
+        `[Контекст: ${new Date().toLocaleString('ru-RU', { dateStyle: 'long', timeStyle: 'short' })}, Windows ${os.release()}`,
+        ctx.activeWindow ? `, активное окно: ${ctx.activeWindow}` : '',
+        source === 'voice' ? ', запрос голосом (возможны ошибки распознавания)' : '',
+        facts.length ? `. Что я знаю о себе: ${facts.join('; ')}` : '',
+        ']',
+      ].join('');
+      let message = `${this.fresh ? INSTRUCTIONS + '\n\n' : REMINDER + '\n'}${context}\n\nЗапрос: ${userText}`;
+      this.fresh = false;
+
+      let finalText = '';
+      for (let round = 0; round < MAX_ROUNDS; round++) {
+        const before = await this.exec("document.querySelectorAll('.AliceChat-Message').length").catch(() => 0);
+        this.emit('status', { text: round ? 'Продолжаю…' : 'Алиса думает…', icon: 'search' });
+        await this.send(message);
+        const md = await this.readAnswer(before);
+        const { text, actions } = parseReply(md);
+        finalText = text || finalText;
+        const feedback = [];
+        for (const a of actions) {
+          if (this.cancelled) throw new Error('aborted');
+          const out = await this.runAction(a).catch((e) => `Ошибка: ${e.message}`);
+          if (out) feedback.push(`@@${a.cmd} ${a.arg || ''}\n${out}`);
+        }
+        if (!feedback.length) break;
+        this.emit('new-step');
+        message = `Результаты действий:\n${feedback.join('\n\n').slice(0, 6000)}\n\nКоротко ответь мне по результату (и при необходимости сделай следующие действия). ${REMINDER}`;
+      }
+      this.emit('done', { text: finalText || 'Готово.', source });
+      return finalText;
+    } catch (err) {
+      if (this.cancelled) this.emit('cancelled');
+      else this.emit('error', err.message || String(err));
+      this.fresh = true;
+    } finally {
+      this.busy = false;
+      this.lastActivity = Date.now();
+    }
+    return '';
+  }
+
+  // Returns text to send back to Alice, or '' when nothing needs reporting.
+  async runAction(a) {
+    const t = this.tools;
+    const arg = a.arg || '';
+    switch (a.cmd) {
+      case 'panel':
+        await t.run('show_panel', { id: 'alice-' + slug(a.title), title: a.title, markdown: a.markdown || ' ', icon: '✨', size: /\|/.test(a.markdown || '') ? 'wide' : 'normal' });
+        return '';
+      case 'close':
+        await t.run('close_panel', {});
+        return '';
+      case 'open':
+        await t.run('open', { target: arg.replace(/^<|>$/g, '') });
+        return '';
+      case 'keys': {
+        const m = arg.match(/^(\S+)(?:\s+(\d+))?$/);
+        const parts = arg.split(/\s*,\s*|\s+(?=\D)/).filter(Boolean);
+        if (m && m[2]) await t.run('keyboard', { action: 'press', keys: [m[1]], hold_ms: Number(m[2]) });
+        else if (parts.length > 1) await t.run('keyboard', { action: 'sequence', keys: parts });
+        else await t.run('keyboard', { action: 'press', keys: [arg] });
+        return '';
+      }
+      case 'type':
+        await t.run('keyboard', { action: 'type', text: arg });
+        return '';
+      case 'focus':
+        await t.run('windows', { action: 'focus', query: arg });
+        return '';
+      case 'windows':
+        return await t.run('windows', { action: 'list' });
+      case 'run':
+        return await t.run('run_powershell', { command: arg, explanation: 'Алиса хочет выполнить команду' });
+      case 'timer': {
+        const m = arg.match(/^(\d+)\s*(.*)$/);
+        if (m) await t.run('set_timer', { seconds: Number(m[1]), message: m[2] || 'Таймер' });
+        return '';
+      }
+      case 'remember':
+        await t.run('memory', { action: 'save', fact: arg });
+        return '';
+      default:
+        return '';
+    }
+  }
+}
+
+function slug(s) {
+  return String(s || 'panel').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').slice(0, 40);
+}
+function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
+
+module.exports = { WebAgent, parseReply };

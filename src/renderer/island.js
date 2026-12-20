@@ -229,6 +229,11 @@
         streamText += ev.text;
         if (streamText.trim()) showAnswer(streamText, { streaming: true });
         break;
+      case 'text':
+        if (!busy) return;
+        streamText = ev.text || '';
+        if (streamText.trim()) showAnswer(streamText, { streaming: true });
+        break;
       case 'new-step':
         streamText = '';
         if (view === 'answer') setView('thinking');
@@ -422,6 +427,6 @@
     await applySettings(await api.getSettings());
     setView('idle');
     // Little hello animation on launch.
-    setTimeout(() => notify({ kind: 'info', text: settings.hasApiKey ? `Скажи «${settings.wakeWord || 'Claude'}» или нажми на островок` : 'Добавь API-ключ в настройках' }), 600);
+    setTimeout(() => notify({ kind: 'info', text: settings.provider !== 'claude' || settings.hasApiKey ? `Скажи «${settings.wakeWord || 'Claude'}» или нажми на островок` : 'Добавь API-ключ в настройках' }), 600);
   })();
 })();

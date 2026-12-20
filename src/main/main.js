@@ -7,6 +7,7 @@ const path = require('path');
 const { pathToFileURL } = require('url');
 const { Settings } = require('./settings');
 const { Agent } = require('./agent');
+const { WebAgent } = require('./webAgent');
 const { ToolRunner, runHelper } = require('./tools');
 const voiceModel = require('./voiceModel');
 const updater = require('./updater');
@@ -30,7 +31,8 @@ let settings;
 let island;
 let settingsWin;
 let tray;
-let agent;
+let claudeAgent;
+let webAgent;
 let tools;
 let pendingConfirms = new Map();
 let confirmSeq = 0;
@@ -151,7 +153,8 @@ function createTray() {
   tray.setToolTip('Claude Island');
   const menu = Menu.buildFromTemplate([
     { label: 'Спросить Claude…', click: () => send('island:command', { type: 'open-input' }) },
-    { label: 'Новый диалог', click: () => agent.reset() },
+    { label: 'Новый диалог', click: () => agent().reset() },
+    { label: 'Показать окно Алисы', click: () => webAgent.show() },
     { label: 'Закрыть все панели', click: () => send('panel:close', { id: null }) },
     { type: 'separator' },
     { label: 'Настройки', click: () => openSettings() },
@@ -199,21 +202,26 @@ function setupAgent() {
       },
     },
   });
-  agent = new Agent({
-    settings,
-    tools,
-    getContext: async () => {
-      try {
-        const w = JSON.parse(await runHelper(['active'], 3000));
-        return { activeWindow: `${w.title} (${w.process}.exe)` };
-      } catch {
-        return {};
-      }
-    },
-  });
-  for (const ev of ['status', 'delta', 'done', 'error', 'cancelled', 'new-step', 'reset']) {
-    agent.on(ev, (data) => send('agent:event', { type: ev, ...(typeof data === 'string' ? { text: data } : data || {}) }));
+  const getContext = async () => {
+    try {
+      const w = JSON.parse(await runHelper(['active'], 3000));
+      return { activeWindow: `${w.title} (${w.process}.exe)` };
+    } catch {
+      return {};
+    }
+  };
+  claudeAgent = new Agent({ settings, tools, getContext });
+  webAgent = new WebAgent({ tools, getContext });
+  for (const a of [claudeAgent, webAgent]) {
+    for (const ev of ['status', 'delta', 'text', 'done', 'error', 'cancelled', 'new-step', 'reset']) {
+      a.on(ev, (data) => send('agent:event', { type: ev, ...(typeof data === 'string' ? { text: data } : data || {}) }));
+    }
   }
+}
+
+// The active brain: free Alice web chat by default, Claude API when chosen in settings.
+function agent() {
+  return settings.get('provider') === 'claude' ? claudeAgent : webAgent;
 }
 
 function formatDuration(s) {
@@ -233,9 +241,10 @@ function setupIpc() {
     island.setFocusable(on);
     if (on) { island.focus(); island.webContents.focus(); } else island.blur();
   });
-  ipcMain.on('agent:ask', (_e, { text, source }) => agent.ask(text, { source }));
-  ipcMain.on('agent:cancel', () => agent.cancel());
-  ipcMain.on('agent:reset', () => agent.reset());
+  ipcMain.on('agent:ask', (_e, { text, source }) => agent().ask(text, { source }));
+  ipcMain.on('agent:cancel', () => agent().cancel());
+  ipcMain.on('alice:show', () => webAgent.show());
+  ipcMain.on('agent:reset', () => agent().reset());
   ipcMain.on('confirm:reply', (_e, { id, ok }) => {
     const r = pendingConfirms.get(id);
     if (r) { pendingConfirms.delete(id); r(!!ok); }
@@ -266,7 +275,7 @@ function setupIpc() {
   ipcMain.handle('test:key', async (_e, key) => {
     const Anthropic = require('@anthropic-ai/sdk');
     try {
-      const client = key ? new Anthropic({ apiKey: key }) : agent.client();
+      const client = key ? new Anthropic({ apiKey: key }) : claudeAgent.client();
       await client.models.list({ limit: 1 });
       return { ok: true };
     } catch (err) {
@@ -325,7 +334,16 @@ app.whenReady().then(() => {
   screen.on('display-removed', () => island && island.setBounds(islandBounds()));
 
   if (process.env.ISLAND_SELFTEST) { selfTest(process.env.ISLAND_SELFTEST); return; }
-  if (!settings.getApiKey()) setTimeout(() => openSettings('account'), 1200);
+  if (process.env.ISLAND_ALICE_TEST) {
+    const fs = require('fs');
+    const log = (l) => fs.appendFileSync(process.env.ISLAND_ALICE_LOG, `${new Date().toISOString()} ${l}\n`);
+    for (const ev of ['status', 'text', 'done', 'error', 'new-step']) webAgent.on(ev, (d) => log(`${ev}: ${JSON.stringify(d ?? null).slice(0, 400)}`));
+    const origRun = webAgent.runAction.bind(webAgent);
+    webAgent.runAction = async (a) => { log(`action: ${JSON.stringify(a).slice(0, 1500)}`); return a.cmd === 'windows' ? origRun(a) : ''; };
+    webAgent.ask(process.env.ISLAND_ALICE_TEST).then(() => setTimeout(() => app.exit(0), 500));
+    return;
+  }
+  if (settings.get('provider') === 'claude' && !settings.getApiKey()) setTimeout(() => openSettings('account'), 1200);
   if (settings.get('checkUpdates')) setTimeout(() => checkUpdates(false), 8000);
 });
 

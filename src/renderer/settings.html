@@ -11,7 +11,7 @@
   <div class="titlebar"><img src="app://bundle/resources/icon.png" alt="" /> Claude Island</div>
   <div class="layout">
     <nav class="sidebar">
-      <a data-section="account" class="active"><span>🔑</span>Аккаунт и модель</a>
+      <a data-section="account" class="active"><span>✨</span>Нейросеть</a>
       <a data-section="voice"><span>🎙️</span>Голос и микрофон</a>
       <a data-section="look"><span>🎨</span>Внешний вид</a>
       <a data-section="control"><span>🕹️</span>Управление ПК</a>
@@ -22,8 +22,20 @@
     <main>
       <!-- ACCOUNT -->
       <section id="account" class="page active">
-        <h1>Аккаунт и модель</h1>
+        <h1>Нейросеть</h1>
         <div class="card">
+          <div class="row">
+            <div><label>Кто отвечает</label><small class="hint">Алиса — бесплатно, без ключа, работает через встроенный браузер и сама ищет в интернете. Claude — умнее, но нужен платный API-ключ.</small></div>
+            <div class="segmented" data-key="provider">
+              <button value="alice">Алиса</button><button value="claude">Claude API</button>
+            </div>
+          </div>
+          <div class="row">
+            <div><label>Окно Алисы</label><small class="hint">Войди в Яндекс ID, чтобы история сохранялась и было меньше ограничений. Необязательно.</small></div>
+            <button id="showAlice" class="btn">Открыть</button>
+          </div>
+        </div>
+        <div class="card claude-only">
           <div class="row col">
             <label>API-ключ Claude</label>
             <div class="inline">
@@ -35,7 +47,7 @@
             <small class="hint">Ключ создаётся в <a href="https://console.anthropic.com/settings/keys" target="_blank">Claude Console</a>. Он хранится зашифрованным (Windows DPAPI) только на этом ПК.</small>
           </div>
         </div>
-        <div class="card">
+        <div class="card claude-only">
           <div class="row">
             <div><label>Модель</label><small class="hint">Opus 5.5 — самая умная, Haiku 5.5 — самая быстрая и дешёвая.</small></div>
             <select data-key="model">

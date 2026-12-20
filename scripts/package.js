@@ -32,7 +32,12 @@ function prodModules() {
 }
 
 (async () => {
-  if (!fs.existsSync(path.join(electronDist, 'electron.exe'))) throw new Error('Run npm install first (electron/dist missing)');
+  if (!fs.existsSync(path.join(electronDist, 'electron.exe'))) {
+    // npm may skip install scripts (e.g. on CI): download the Electron runtime explicitly.
+    console.log('electron/dist missing, running electron/install.js');
+    execFileSync(process.execPath, [path.join(root, 'node_modules', 'electron', 'install.js')], { stdio: 'inherit' });
+  }
+  if (!fs.existsSync(path.join(electronDist, 'electron.exe'))) throw new Error('electron/dist missing after install');
   rm(build);
   fs.mkdirSync(build, { recursive: true });
 

@@ -21,6 +21,9 @@
   }
 
   // bind generic controls
+  function applyProvider(p) {
+    document.querySelectorAll('.claude-only').forEach((el) => { el.style.display = p === 'claude' ? '' : 'none'; });
+  }
   function bind() {
     document.querySelectorAll('[data-key]').forEach((el) => {
       const key = el.dataset.key;
@@ -206,7 +209,9 @@
     loadVoices();
     bind();
     renderKeyState();
+    applyProvider(s.provider);
+    $('#showAlice').onclick = () => api.showAlice();
     go(location.hash.slice(1) || 'account');
-    api.onSettings((v) => { s = v; renderKeyState(); });
+    api.onSettings((v) => { s = v; renderKeyState(); applyProvider(s.provider); });
   })();
 })();

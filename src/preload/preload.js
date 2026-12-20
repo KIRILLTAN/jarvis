@@ -28,6 +28,7 @@ contextBridge.exposeInMainWorld('island', {
   appInfo: () => ipcRenderer.invoke('app:info'),
   testKey: (key) => ipcRenderer.invoke('test:key', key),
   quit: () => ipcRenderer.send('app:quit'),
+  showAlice: () => ipcRenderer.send('alice:show'),
   onAgent: on('agent:event'),
   onPanelShow: on('panel:show'),
   onPanelClose: on('panel:close'),

@@ -1,7 +1,7 @@
 {
   "name": "claude-island",
   "productName": "Claude Island",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Dynamic Island-style AI assistant for Windows powered by Claude",
   "main": "src/main/main.js",
   "author": "KIRILLTAN",
