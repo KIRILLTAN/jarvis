@@ -1,5 +1,6 @@
 // 3D printer status for the island's live activity.
-// Bambu Lab (local MQTT over TLS), Klipper (Moonraker), OctoPrint and PrusaLink, all on the local network.
+// Bambu Lab (through the Bambu cloud with the user's account, or local MQTT in LAN mode),
+// Klipper (Moonraker), OctoPrint and PrusaLink on the local network.
 const { EventEmitter } = require('events');
 const crypto = require('crypto');
 const http = require('http');
@@ -8,7 +9,9 @@ const tls = require('tls');
 
 // Normalised status every driver returns.
 // state: offline | idle | preparing | printing | paused | finished | cancelled | error
+// Bambu also fills: chamber, light ('on'|'off'), speed (1..4), ams [{unit, slot, type, color, remain, active}], hms [codes], wifi.
 const blank = () => ({ state: 'offline', percent: 0, remainingMin: null, file: '', layer: null, totalLayers: null, nozzle: null, nozzleTarget: null, bed: null, bedTarget: null, error: '' });
+const SPEEDS = { 1: 'тихий', 2: 'стандартный', 3: 'спортивный', 4: 'безумный' };
 
 // ── HTTP with optional API key or digest auth ─────────────────────────────
 function request(url, { method = 'GET', headers = {}, body = null, timeout = 6000 } = {}) {
@@ -191,22 +194,32 @@ function mqttPacket(type, flags, body) {
 class Bambu extends EventEmitter {
   constructor(cfg) {
     super();
-    this.host = String(cfg.host || '').replace(/^https?:\/\//, '').replace(/[:/].*$/, '');
+    this.cloud = !!cfg.cloud;
+    this.host = this.cloud
+      ? require('./bambuCloud').hosts(cfg.host).mqtt
+      : String(cfg.host || '').replace(/^https?:\/\//, '').replace(/[:/].*$/, '');
     this.serial = String(cfg.serial || '').trim().toUpperCase();
     this.code = String(cfg.key || '').trim();
+    this.user = this.cloud ? String(cfg.user || '') : 'bblp';
+    this.seq = 1;
+    this.waiters = new Map();
     this.data = {};
     this.lastMsg = 0;
     this.sock = null;
   }
   connect() {
     if (this.sock) return;
-    if (!this.host || !this.serial || !this.code) { this.lastError = 'Для Bambu Lab нужны IP, серийный номер и код доступа'; return; }
-    const sock = tls.connect({ host: this.host, port: 8883, rejectUnauthorized: false, servername: this.serial, timeout: 10000 });
+    if (this.cloud && (!this.user || !this.code || !this.serial)) { this.lastError = 'Войди в аккаунт Bambu Lab в настройках и выбери принтер'; return; }
+    if (!this.cloud && (!this.host || !this.serial || !this.code)) { this.lastError = 'Для Bambu Lab нужны IP, серийный номер и код доступа'; return; }
+    // The cloud broker has a real certificate; a printer on the LAN signs its own.
+    const sock = this.cloud
+      ? tls.connect({ host: this.host, port: 8883, servername: this.host, timeout: 15000 })
+      : tls.connect({ host: this.host, port: 8883, rejectUnauthorized: false, servername: this.serial, timeout: 10000 });
     this.sock = sock;
     let buf = Buffer.alloc(0);
     sock.on('secureConnect', () => {
       const flags = 0xC2; // user name, password, clean session
-      const body = Buffer.concat([mqttString('MQTT'), Buffer.from([4, flags, 0, 60]), mqttString(`jarvis-${process.pid}`), mqttString('bblp'), mqttString(this.code)]);
+      const body = Buffer.concat([mqttString('MQTT'), Buffer.from([4, flags, 0, 60]), mqttString(`jarvis-${process.pid}-${crypto.randomBytes(3).toString('hex')}`), mqttString(this.user), mqttString(this.code)]);
       sock.write(mqttPacket(1, 0, body));
     });
     sock.on('data', (d) => {
@@ -230,12 +243,20 @@ class Bambu extends EventEmitter {
       if (why) this.lastError = why;
       try { sock.destroy(); } catch { /* gone */ }
     };
-    sock.on('error', (e) => drop(/ECONNREFUSED|EHOSTUNREACH|ETIMEDOUT|ENETUNREACH/.test(e.code || '') ? 'Принтер Bambu Lab не отвечает по сети' : e.message));
+    sock.on('error', (e) => drop(/ECONNREFUSED|EHOSTUNREACH|ETIMEDOUT|ENETUNREACH|ENOTFOUND|EAI_AGAIN/.test(e.code || '')
+      ? (this.cloud ? 'нет связи с облаком Bambu Lab' : 'Принтер Bambu Lab не отвечает по сети') : e.message));
     sock.on('close', () => drop());
   }
   packet(type, body) {
     if (type === 2) { // CONNACK
-      if (body[1] !== 0) { this.lastError = body[1] === 5 || body[1] === 4 ? 'Bambu Lab: неверный код доступа' : `Bambu Lab отказал (${body[1]})`; this.close(); return; }
+      if (body[1] !== 0) {
+        this.lastError = body[1] === 5 || body[1] === 4
+          ? (this.cloud ? 'вход в Bambu Lab устарел: войди заново в настройках принтера' : 'Bambu Lab: неверный код доступа')
+          : `Bambu Lab отказал (${body[1]})`;
+        this.authFailed = true;
+        this.close();
+        return;
+      }
       this.lastError = '';
       const topic = `device/${this.serial}/report`;
       this.sock.write(mqttPacket(8, 2, Buffer.concat([Buffer.from([0, 1]), mqttString(topic), Buffer.from([0])])));
@@ -246,12 +267,42 @@ class Bambu extends EventEmitter {
       const payload = body.subarray(2 + tl).toString('utf8');
       try {
         const msg = JSON.parse(payload);
-        if (msg.print) { Object.assign(this.data, msg.print); this.lastMsg = Date.now(); this.emit('update'); }
+        for (const part of [msg.print, msg.system]) {
+          if (!part || !part.command || part.command === 'push_status') continue;
+          const w = this.waiters.get(String(part.sequence_id));
+          if (w) { this.waiters.delete(String(part.sequence_id)); w(part); }
+        }
+        if (msg.print && (!msg.print.command || msg.print.command === 'push_status')) {
+          const { ams, ...rest } = msg.print;
+          Object.assign(this.data, rest);
+          if (ams) this.data.ams = { ...(this.data.ams || {}), ...ams }; // P1/P2 send only what changed
+          this.lastMsg = Date.now();
+          this.emit('update');
+        }
       } catch { /* not JSON */ }
     }
   }
+  // Sends a command and waits for the printer's answer (a few seconds at most).
+  async command(obj, what) {
+    this.connect();
+    if (!this.lastMsg) await this.status().catch(() => {});
+    const seq = String(++this.seq);
+    const key = Object.keys(obj)[0];
+    obj[key].sequence_id = seq;
+    const reply = new Promise((resolve) => {
+      const t = setTimeout(() => { this.waiters.delete(seq); resolve(null); }, 6000);
+      this.waiters.set(seq, (r) => { clearTimeout(t); resolve(r); });
+    });
+    this.publish(obj);
+    const r = await reply;
+    if (r && r.result && !/success/i.test(r.result)) {
+      const why = String(r.reason || r.result);
+      throw new Error(/auth|permission|verify|sign/i.test(why)
+        ? `${what}: Bambu не разрешает это сторонним программам через облако (${why})` : `${what}: принтер ответил «${why}»`);
+    }
+  }
   publish(obj) {
-    if (!this.sock) throw new Error('Принтер не подключён');
+    if (!this.sock) throw new Error(this.lastError || 'Принтер не подключён');
     this.sock.write(mqttPacket(3, 0, Buffer.concat([mqttString(`device/${this.serial}/request`), Buffer.from(JSON.stringify(obj))])));
   }
   close() { const s = this.sock; this.sock = null; clearInterval(this.ping); if (s) try { s.destroy(); } catch { /* gone */ } }
@@ -280,15 +331,66 @@ class Bambu extends EventEmitter {
     s.nozzle = d.nozzle_temper ?? null; s.nozzleTarget = d.nozzle_target_temper ?? null;
     s.bed = d.bed_temper ?? null; s.bedTarget = d.bed_target_temper ?? null;
     if (s.state === 'error') s.error = d.print_error ? `код ${Number(d.print_error).toString(16).toUpperCase()}` : 'печать прервалась';
+    s.chamber = d.chamber_temper ?? null;
+    s.speed = d.spd_lvl ?? null;
+    s.wifi = d.wifi_signal || null;
+    const light = (d.lights_report || []).find((l) => l.node === 'chamber_light');
+    s.light = light ? light.mode : null;
+    s.hms = (d.hms || []).map(hmsCode);
+    s.ams = amsTrays(d);
+    s.model = this.model || '';
     return s;
   }
-  async control(cmd) {
-    this.publish({ print: { sequence_id: '0', command: cmd } }); // pause | resume | stop
+  async control(cmd, arg) {
+    if (cmd === 'pause' || cmd === 'resume' || cmd === 'stop') return this.command({ print: { command: cmd, param: '' } }, 'Команда печати');
+    if (cmd === 'light') {
+      return this.command({ system: { command: 'ledctrl', led_node: 'chamber_light', led_mode: arg ? 'on' : 'off', led_on_time: 500, led_off_time: 500, loop_times: 0, interval_time: 0 } }, 'Свет');
+    }
+    if (cmd === 'speed') return this.command({ print: { command: 'print_speed', param: String(arg) } }, 'Скорость');
+    throw new Error('Эту команду принтер не понимает');
   }
 }
 
-const DRIVERS = { moonraker: Moonraker, octoprint: OctoPrint, prusalink: PrusaLink, bambu: Bambu };
-const NAMES = { moonraker: 'Klipper', octoprint: 'OctoPrint', prusalink: 'Prusa', bambu: 'Bambu Lab' };
+// HMS codes as Bambu shows them: 0300_0100_0001_0007 (search it in the Bambu wiki).
+function hmsCode(h) {
+  const hex = (n) => (n >>> 0).toString(16).toUpperCase().padStart(4, '0');
+  const a = Number(h.attr) >>> 0; const c = Number(h.code) >>> 0;
+  return `${hex(a >>> 16)}_${hex(a & 0xffff)}_${hex(c >>> 16)}_${hex(c & 0xffff)}`;
+}
+
+// AMS slots and the external spool.
+function amsTrays(d) {
+  const out = [];
+  const a = d.ams || {};
+  const now = a.tray_now != null ? String(a.tray_now) : null;
+  for (const unit of a.ams || []) {
+    for (const t of unit.tray || []) {
+      if (!t.tray_type) continue;
+      const global = String(Number(unit.id) * 4 + Number(t.id));
+      out.push({ unit: Number(unit.id) + 1, slot: Number(t.id) + 1, type: t.tray_type, color: colorName(t.tray_color), hex: String(t.tray_color || '').slice(0, 6), remain: t.remain != null && t.remain >= 0 ? Number(t.remain) : null, active: now === global, humidity: unit.humidity ?? null });
+    }
+  }
+  const v = d.vt_tray;
+  if (v && v.tray_type) out.push({ unit: 0, slot: 0, type: v.tray_type, color: colorName(v.tray_color), hex: String(v.tray_color || '').slice(0, 6), remain: null, active: now === '254', external: true });
+  return out;
+}
+
+// "FF6A13FF" -> "оранжевый" (nearest of a few names a person would say).
+const COLORS = [['чёрный', 0, 0, 0], ['белый', 255, 255, 255], ['серый', 128, 128, 128], ['красный', 220, 30, 40], ['оранжевый', 255, 120, 20], ['жёлтый', 245, 215, 30], ['зелёный', 40, 170, 60], ['голубой', 80, 180, 240], ['синий', 30, 60, 200], ['фиолетовый', 130, 60, 180], ['розовый', 245, 130, 180], ['коричневый', 120, 75, 40], ['бежевый', 225, 205, 165], ['серебристый', 190, 195, 200]];
+function colorName(hex) {
+  const m = /^([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})/i.exec(String(hex || ''));
+  if (!m) return '';
+  const [r, g, b] = m.slice(1).map((x) => parseInt(x, 16));
+  let best = ''; let dist = Infinity;
+  for (const [n, R, G, B] of COLORS) { const dd = (r - R) ** 2 + (g - G) ** 2 + (b - B) ** 2; if (dd < dist) { dist = dd; best = n; } }
+  return best;
+}
+
+// Same driver, but through the account and the Bambu cloud.
+class BambuCloud extends Bambu { constructor(cfg) { super({ ...cfg, cloud: true }); } }
+
+const DRIVERS = { moonraker: Moonraker, octoprint: OctoPrint, prusalink: PrusaLink, bambu: Bambu, bambucloud: BambuCloud };
+const NAMES = { moonraker: 'Klipper', octoprint: 'OctoPrint', prusalink: 'Prusa', bambu: 'Bambu Lab', bambucloud: 'Bambu Lab' };
 
 // ── the monitor: polls, emits status and events (finished, paused, error) ──
 class PrinterMonitor extends EventEmitter {
@@ -303,6 +405,9 @@ class PrinterMonitor extends EventEmitter {
   }
   config() {
     const s = this.settings;
+    if (s.get('printerType') === 'bambucloud') {
+      return { type: 'bambucloud', host: s.get('bambuRegion'), serial: s.get('printerSerial'), user: s.get('bambuUser'), key: s.getBambuToken(), name: s.get('printerName') };
+    }
     return { type: s.get('printerType'), host: s.get('printerHost'), serial: s.get('printerSerial'), user: s.get('printerUser'), key: s.getPrinterKey(), name: s.get('printerName') };
   }
   enabled() { return !!DRIVERS[this.settings.get('printerType')]; }
@@ -341,9 +446,10 @@ class PrinterMonitor extends EventEmitter {
     const active = ['printing', 'paused', 'preparing'].includes(next.state);
     this.timer = setTimeout(() => this.tick(), active ? 5000 : next.state === 'offline' ? 60000 : 20000);
   }
-  async control(cmd) {
+  async control(cmd, arg) {
     if (!this.driver) throw new Error('3D-принтер не настроен');
-    await this.driver.control(cmd);
+    if ((cmd === 'light' || cmd === 'speed') && !(this.driver instanceof Bambu)) throw new Error('Свет и скорость я умею менять только у Bambu Lab');
+    await this.driver.control(cmd, arg);
     setTimeout(() => this.tick(), 1500);
   }
   async test() {
@@ -367,9 +473,22 @@ class PrinterMonitor extends EventEmitter {
       }
       if (/(продолж|сними с паузы|возобнов)/.test(t)) { await this.control('resume'); return { say: 'Продолжаю печать.' }; }
       if (/(пауз|приостанов)/.test(t)) { await this.control('pause'); return { say: 'Ставлю печать на паузу, сэр.' }; }
+      if (/(свет|подсветк|ламп)/.test(t)) {
+        const on = !/(выключ|погаси|убери|отключ)/.test(t);
+        await this.control('light', on);
+        return { say: on ? 'Включил свет в принтере.' : 'Выключил свет в принтере.' };
+      }
+      const sp = /(тих|бесшум)/.test(t) ? 1 : /(стандарт|обычн|нормальн)/.test(t) ? 2 : /(спорт|быстр)/.test(t) ? 3 : /(безум|максимал|турбо|ludicrous)/.test(t) ? 4 : 0;
+      if (sp && /(скорост|режим|печатай|ускор|замедл)/.test(t)) {
+        await this.control('speed', sp);
+        return { say: `Скорость печати: ${SPEEDS[sp]} режим.` };
+      }
       const s = await this.poll();
       this.status = s;
       this.emit('status', s);
+      if (/(филамент|пластик|катушк|ams|амс|цвет|материал)/i.test(t)) return { say: amsPhrase(s), panel: amsPanel(s, this.name()) };
+      if (/(ошибк|hms|проблем|предупрежд)/i.test(t)) return { say: hmsPhrase(s) };
+      if (/(камер|температур|сопл|стол)/.test(t) && s.state !== 'offline') return { say: tempPhrase(s) };
       return { say: phrase(s, this.name()) };
     } catch (e) {
       return { say: `Не могу связаться с принтером: ${e.message}.` };
@@ -377,7 +496,33 @@ class PrinterMonitor extends EventEmitter {
   }
 }
 
-const STATUS_RE = /(как там|как ид[её]т|сколько (осталось|ещ[её]|процент)|статус|состояни|процент|готов|печатает|допечат|напечатал|пауз|приостанов|продолж|возобнов|останови|отмени|прерви|температур|сопл|стол)/;
+const STATUS_RE = /(как там|как ид[её]т|сколько (осталось|ещ[её]|процент)|статус|состояни|процент|готов|печатает|допечат|напечатал|пауз|приостанов|продолж|возобнов|останови|отмени|прерви|температур|сопл|стол|свет|подсветк|скорост|филамент|пластик|катушк|ams|амс|ошибк|hms)/i;
+
+function tempPhrase(s) {
+  const p = [];
+  if (s.nozzle != null) p.push(`сопло ${Math.round(s.nozzle)}°${s.nozzleTarget ? ` из ${Math.round(s.nozzleTarget)}` : ''}`);
+  if (s.bed != null) p.push(`стол ${Math.round(s.bed)}°${s.bedTarget ? ` из ${Math.round(s.bedTarget)}` : ''}`);
+  if (s.chamber != null && s.chamber > 0) p.push(`в камере ${Math.round(s.chamber)}°`);
+  return p.length ? `Температуры: ${p.join(', ')}.` : 'Принтер не сообщил температуры.';
+}
+
+function amsPhrase(s) {
+  const t = s.ams || [];
+  if (!t.length) return 'Принтер не сообщил, какой пластик заправлен.';
+  const parts = t.map((x) => `${x.external ? 'внешняя катушка' : `слот ${x.slot}`}: ${x.color ? x.color + ' ' : ''}${x.type}${x.remain != null ? `, ${x.remain} %` : ''}${x.active ? ' (сейчас печатает)' : ''}`);
+  return `Заправлено: ${parts.join('; ')}.`;
+}
+function amsPanel(s, name) {
+  const t = s.ams || [];
+  if (!t.length) return null;
+  const rows = t.map((x) => `| ${x.external ? 'Внешняя' : `AMS ${x.unit} · ${x.slot}`} | ${x.type} | ${x.color || '#' + x.hex} | ${x.remain != null ? x.remain + ' %' : '—'} |${x.active ? ' ◀' : ''}`);
+  return { title: `${name}: пластик`, markdown: `| Слот | Тип | Цвет | Осталось |\n|---|---|---|---|\n${rows.join('\n')}` };
+}
+function hmsPhrase(s) {
+  const h = s.hms || [];
+  if (!h.length) return s.state === 'error' ? `Есть ошибка: ${s.error}.` : 'Ошибок нет, сэр.';
+  return `На принтере ${h.length === 1 ? 'предупреждение' : `${h.length} предупреждения`}: ${h.join(', ')}. Коды можно найти на вики Bambu Lab.`;
+}
 const GENERAL_RE = /(расскажи|что такое|посоветуй|какой (лучше|купить|выбрать)|как (настроить|откалибровать|починить|выбрать)|почему|сравни)/;
 
 function minutesPhrase(m) {
@@ -407,4 +552,4 @@ function phrase(s, name) {
   }
 }
 
-module.exports = { PrinterMonitor, phrase, minutesPhrase, digestHeader, mqttPacket, NAMES };
+module.exports = { PrinterMonitor, phrase, minutesPhrase, digestHeader, mqttPacket, NAMES, hmsCode, amsTrays, colorName, SPEEDS };

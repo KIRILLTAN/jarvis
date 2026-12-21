@@ -185,7 +185,11 @@ class WebAgent extends EventEmitter {
       webPreferences: { partition: 'persist:alice', contextIsolation: true, backgroundThrottling: false },
     });
     this.win.webContents.setUserAgent(UA);
+    // A web page: no microphone, camera, location, notifications or pop-up windows.
+    this.win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     if (!this.blocking) {
+      this.win.webContents.session.setPermissionRequestHandler((_wc, _p, cb) => cb(false));
+      this.win.webContents.session.setPermissionCheckHandler(() => false);
       this.blocking = true;
       this.win.webContents.session.webRequest.onBeforeRequest({ urls: ['*://*/*'] }, (d, cb) => cb({ cancel: d.resourceType === 'media' }));
     }

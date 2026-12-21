@@ -467,6 +467,44 @@ function setupIpc() {
   ipcMain.on('tts:say', (_e, text) => send('island:command', { type: 'say', text: String(text).slice(0, 300) }));
   ipcMain.handle('tts:download', () => downloadNeuralVoice(true));
   ipcMain.handle('printer:status', () => (printer ? printer.status : null));
+  // Bambu Lab account: sign in (password used once, never saved), then pick a printer.
+  const bambuCloud = require('./bambuCloud');
+  let bambuPending = null; // { email, region, tfaKey } between the steps
+  const bambuFinish = async (token, region, email) => {
+    const acc = await bambuCloud.account({ token, region });
+    const current = settings.get('printerSerial');
+    const pick = acc.devices.find((d) => d.id === current) || acc.devices.find((d) => /p2s/i.test(d.model)) || acc.devices[0];
+    settings.update({
+      printerType: 'bambucloud', bambuEmail: email, bambuRegion: region, bambuUser: `u_${acc.uid}`, bambuDevices: acc.devices,
+      bambuToken: token, bambuTokenAt: Date.now(), printerSerial: pick ? pick.id : '', printerName: settings.get('printerName') || (pick ? pick.name : ''),
+    });
+    bambuPending = null;
+    return { ok: true, devices: acc.devices, picked: pick ? pick.id : '' };
+  };
+  ipcMain.handle('bambu:login', async (_e, { email, password, region }) => {
+    try {
+      region = region === 'china' ? 'china' : 'global';
+      const r = await bambuCloud.login({ email, password, region });
+      if (r.token) return await bambuFinish(r.token, region, email);
+      bambuPending = { email, region, tfaKey: r.tfaKey || null };
+      return { ok: false, need: r.need };
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+  ipcMain.handle('bambu:code', async (_e, code) => {
+    try {
+      if (!bambuPending) throw new Error('Сначала введи почту и пароль');
+      const { email, region, tfaKey } = bambuPending;
+      const r = tfaKey ? await bambuCloud.loginTfa({ tfaKey, code, region }) : await bambuCloud.loginCode({ email, code, region });
+      return await bambuFinish(r.token, region, email);
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+  ipcMain.handle('bambu:refresh', async () => {
+    try { return await bambuFinish(settings.getBambuToken(), settings.get('bambuRegion'), settings.get('bambuEmail')); } catch (e) { return { ok: false, error: e.message }; }
+  });
+  ipcMain.handle('bambu:logout', () => {
+    settings.update({ bambuToken: '', bambuUser: '', bambuDevices: [], bambuTokenAt: 0, printerType: 'none' });
+    return { ok: true };
+  });
   ipcMain.handle('printer:test', async () => {
     try { const s = await printer.test(); return { ok: true, status: s, text: require('./printer').phrase(s, printer.name()) }; } catch (e) { return { ok: false, error: e.message }; }
   });
@@ -503,7 +541,7 @@ function setupProtocol() {
     const isModel = rel.startsWith('__models/');
     const base = isModel ? path.join(app.getPath('userData'), 'models') : ROOT;
     const file = path.normalize(path.join(base, isModel ? rel.slice('__models/'.length) : rel));
-    if (!file.startsWith(path.normalize(base))) return new Response('forbidden', { status: 403 });
+    if (!file.startsWith(path.normalize(base) + path.sep)) return new Response('forbidden', { status: 403 });
     return net.fetch(pathToFileURL(file).toString());
   });
 }

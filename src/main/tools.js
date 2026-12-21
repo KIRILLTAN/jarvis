@@ -293,6 +293,17 @@ class ToolRunner {
   async t_open({ target }) {
     this.ui.status('Открываю…', 'open');
     target = String(target || '').trim();
+    // The brain's text can be steered by web pages it read: links that run things need the user's OK.
+    const scheme = (/^([a-z][a-z0-9+.-]*):/i.exec(target) || [])[1];
+    if (scheme && !/^[a-z]$/i.test(scheme) && /^(file|ms-msdt|search-ms|search|ms-officecmd|ms-word|ms-excel|ms-powerpoint|vbscript|javascript|ms-cxh|ms-cxh-full|ms-appinstaller|ms-installer|res|its|mk|hcp|shell)$/i.test(scheme)) {
+      return `Refused: links of type "${scheme}:" are not opened.`;
+    }
+    if (!scheme || /^[a-z]$/i.test(scheme)) {
+      if (/\.(exe|com|bat|cmd|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|hta|msi|msp|scr|pif|jar|reg|cpl|msc|appref-ms|application)$/i.test(target) && (/[\\/]/.test(target))) {
+        const ok = await this.ui.confirm({ title: 'Запустить программу?', detail: target });
+        if (!ok) return 'The user declined to run this program.';
+      }
+    }
     // A plain name ("Steam", "стим", "Claude") is an installed app: look it up in the Start menu.
     if (target && !/^[a-z][a-z0-9+.-]*:/i.test(target) && !/[\\/]/.test(target) && !/\.[a-z0-9]{2,4}$/i.test(target)) {
       const apps = require('./apps');
@@ -305,7 +316,7 @@ class ToolRunner {
       } else {
         const err = await shell.openPath(target);
         if (err) {
-          const r = await runPowerShell(`Start-Process -FilePath ${JSON.stringify(target).replace(/^"|"$/g, "'")}`);
+          const r = await runPowerShell(`Start-Process -FilePath '${target.replace(/'/g, "''")}'`);
           if (r.code !== 0) throw new Error(err + ' / ' + r.stderr);
         }
       }

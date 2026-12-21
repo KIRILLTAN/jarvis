@@ -138,8 +138,12 @@ async function makeDir(p) {
   return full;
 }
 
+// What is read goes to the neural network (a web service): never secrets, keys or app data.
+const SECRET = /(^|[\\/])(\.ssh|\.aws|\.azure|\.gnupg|\.docker|\.kube|appdata|\.git-credentials|\.npmrc|\.pypirc|\.netrc)([\\/]|$)|\.(env|pem|key|pfx|p12|kdbx|kdb|keystore|jks|ovpn|rdp|wallet)$|(^|[\\/])(id_rsa|id_ed25519|id_ecdsa|credentials|secrets?)(\.[a-z]+)?$|wallet\.dat$|login data|cookies$/i;
+
 async function readFile(p, max = 6000) {
   const full = resolve(p);
+  if (SECRET.test(full)) throw new Error('Этот файл может содержать пароли или ключи, его я не читаю');
   const st = await fsp.stat(full);
   if (st.isDirectory()) return { path: full, dir: true, text: (await list(full)).map((e) => (e.dir ? `📁 ${e.name}` : e.name)).join('\n') };
   if (st.size > 20 * 1024 * 1024) throw new Error('Файл слишком большой, чтобы прочитать его вслух');

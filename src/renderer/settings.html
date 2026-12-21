@@ -222,16 +222,42 @@
         <p class="note">Пока идёт печать, на островке крутится кольцо с процентами и временем, а при наведении видны слой и температуры. Когда печать закончится или встанет, Джарвис скажет. Спрашивай: «Джарвис, как там печать?», «сколько осталось?», «поставь печать на паузу».</p>
         <div class="card">
           <div class="row">
-            <div><label>Принтер</label><small class="hint">Принтер и компьютер должны быть в одной сети.</small></div>
+            <div><label>Принтер</label><small class="hint" id="printerTypeHint">Принтер и компьютер должны быть в одной сети.</small></div>
             <select id="printerType" data-key="printerType">
               <option value="none">Нет</option>
-              <option value="bambu">Bambu Lab (A1, P1, X1, H2)</option>
+              <option value="bambucloud">Bambu Lab через аккаунт (A1, P1, P2S, X1, H2), без «Только LAN»</option>
+              <option value="bambu">Bambu Lab по локальной сети (режим «Только LAN»)</option>
               <option value="moonraker">Klipper / Moonraker (Creality K1, Sovol, Voron, Elegoo…)</option>
               <option value="octoprint">OctoPrint</option>
               <option value="prusalink">Prusa (MK4, MINI, XL, Core One)</option>
             </select>
           </div>
-          <div class="row printer-field">
+          <div class="row printer-field p-bambucloud" id="bambuLoginRow">
+            <div><label>Аккаунт Bambu Lab</label><small class="hint" id="bambuAccHint">Почта и пароль, как в Bambu Handy. Пароль нужен один раз и не сохраняется.</small></div>
+            <div class="stack">
+              <input type="email" id="bambuEmail" placeholder="почта" autocomplete="off" />
+              <input type="password" id="bambuPassword" placeholder="пароль" autocomplete="off" />
+              <div class="inline">
+                <select id="bambuRegion"><option value="global">Весь мир</option><option value="china">Китай</option></select>
+                <button class="btn" id="bambuLoginBtn">Войти</button>
+              </div>
+            </div>
+          </div>
+          <div class="row printer-field p-bambucloud" id="bambuCodeRow" style="display:none">
+            <div><label>Код подтверждения</label><small class="hint" id="bambuCodeHint">Bambu прислал код на почту.</small></div>
+            <div class="inline">
+              <input type="text" id="bambuCode" class="short" placeholder="123456" autocomplete="one-time-code" />
+              <button class="btn" id="bambuCodeBtn">Подтвердить</button>
+            </div>
+          </div>
+          <div class="row printer-field p-bambucloud" id="bambuDevRow">
+            <div><label>Какой принтер</label><small class="hint" id="bambuState"></small></div>
+            <div class="inline">
+              <select id="bambuDevice"></select>
+              <button class="btn" id="bambuLogout">Выйти</button>
+            </div>
+          </div>
+          <div class="row printer-field not-cloud">
             <div><label>IP-адрес</label><small class="hint" id="printerHostHint">Его видно на экране принтера в настройках сети.</small></div>
             <input type="text" data-key="printerHost" placeholder="192.168.1.50" />
           </div>
@@ -243,7 +269,7 @@
             <div><label>Логин PrusaLink</label><small class="hint">Обычно maker.</small></div>
             <input type="text" data-key="printerUser" class="short" placeholder="maker" />
           </div>
-          <div class="row printer-field">
+          <div class="row printer-field not-cloud">
             <div><label id="printerKeyLabel">Код доступа</label><small class="hint" id="printerKeyHint"></small></div>
             <div class="inline">
               <input type="password" id="printerKey" placeholder="••••••••" autocomplete="off" />
@@ -259,7 +285,8 @@
             <button class="btn" id="testPrinter">Проверить</button>
           </div>
         </div>
-        <p class="note p-bambu-note">Bambu Lab: на новых прошивках сторонние программы видят принтер только в режиме «Только LAN» с включённым «Режимом разработчика» (Настройки → Сеть на экране принтера). Код доступа показан там же.</p>
+        <p class="note p-bambu-note">Bambu Lab по сети: нужен режим «Только LAN» с включённым «Режимом разработчика» (Настройки → Сеть на экране принтера). Код доступа показан там же. Если не хочешь этот режим, выбери «Bambu Lab через аккаунт».</p>
+        <p class="note p-bambucloud-note">Через аккаунт Джарвис видит принтер где угодно, как приложение Bambu Handy: печать, проценты, слои, температуры, пластик в AMS, ошибки. Голосом: «как там печать», «какой пластик в принтере», «включи свет в принтере», «поставь скорость спорт», «поставь печать на паузу». Bambu может не разрешить сторонним программам управлять печатью через облако; тогда Джарвис скажет об этом, а статус всё равно будет виден. Вход действует около трёх месяцев, потом войди заново.</p>
       </section>
 
       <!-- MEMORY -->

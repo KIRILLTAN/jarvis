@@ -51,7 +51,7 @@ label { display: block; font-weight: 500; }
 .hint { display: block; color: var(--dim); font-size: 12px; margin-top: 2px; }
 .note { color: var(--dim); font-size: 13px; line-height: 1.5; }
 .inline { display: flex; gap: 8px; align-items: center; }
-input[type="text"], input[type="password"], select {
+input[type="text"], input[type="password"], input[type="email"], select {
   height: 34px; padding: 0 10px; border-radius: 6px; border: 1px solid var(--line); border-bottom-color: color-mix(in srgb, var(--fg) 30%, transparent);
   background: var(--input); color: var(--fg); font: 14px var(--font); outline: none; min-width: 240px;
 }
@@ -104,3 +104,7 @@ input[type="range"] { accent-color: var(--accent); width: 180px; }
 .fix-add { gap: 8px; }
 .fix-add input { flex: 1; min-width: 0; }
 .fix-add .arrow { opacity: 0.6; }
+.stack { display: flex; flex-direction: column; gap: 6px; min-width: 240px; }
+#bambuLoginRow .stack input { width: 100%; box-sizing: border-box; }
+#bambuLoginRow .stack .inline select { flex: 1; min-width: 0; }
+#bambuLoginRow .stack .inline { justify-content: space-between; }

@@ -153,14 +153,83 @@
     const t = $('#printerType').value;
     document.querySelectorAll('.printer-field').forEach((el) => {
       const only = [...el.classList].find((c) => c.startsWith('p-'));
-      el.style.display = t === 'none' || (only && only !== `p-${t}`) ? 'none' : '';
+      if (el.id === 'bambuCodeRow') { if (t !== 'bambucloud') el.style.display = 'none'; return; } // shown only when Bambu asks for a code
+      el.style.display = t === 'none' || (only && only !== `p-${t}`) || (t === 'bambucloud' && el.classList.contains('not-cloud')) ? 'none' : '';
     });
     $('.p-bambu-note').style.display = t === 'bambu' ? '' : 'none';
+    $('.p-bambucloud-note').style.display = t === 'bambucloud' ? '' : 'none';
+    $('#printerTypeHint').textContent = t === 'bambucloud' ? 'Через интернет, как Bambu Handy. Принтер может быть где угодно.' : 'Принтер и компьютер должны быть в одной сети.';
+    if (t === 'bambucloud') renderBambu();
     const [label, hint] = PRINTER_KEY[t] || ['Ключ', ''];
     $('#printerKeyLabel').textContent = label;
     $('#printerKeyHint').textContent = (s.hasPrinterKey ? 'Сохранён. ' : '') + hint;
   }
   $('#printerType').addEventListener('change', () => setTimeout(applyPrinterType, 50));
+
+  // Bambu Lab account
+  function renderBambu(msg, bad) {
+    const signed = !!s.hasBambuToken && !!s.bambuUser;
+    if (!$('#bambuEmail').value) $('#bambuEmail').value = s.bambuEmail || '';
+    $('#bambuRegion').value = s.bambuRegion || 'global';
+    $('#bambuLoginBtn').textContent = signed ? 'Войти заново' : 'Войти';
+    const days = s.bambuTokenAt ? Math.floor((Date.now() - s.bambuTokenAt) / 86400000) : 0;
+    $('#bambuAccHint').textContent = signed
+      ? `Вход выполнен: ${s.bambuEmail}${days > 75 ? ` (уже ${days} дн., скоро понадобится войти заново)` : ''}`
+      : 'Почта и пароль, как в Bambu Handy. Пароль нужен один раз и не сохраняется.';
+    const sel = $('#bambuDevice');
+    sel.innerHTML = '';
+    for (const d of s.bambuDevices || []) {
+      const o = document.createElement('option');
+      o.value = d.id;
+      o.textContent = `${d.name}${d.model ? ` (${d.model})` : ''}${d.online ? '' : ' — не в сети'}`;
+      sel.appendChild(o);
+    }
+    sel.value = s.printerSerial || '';
+    $('#bambuDevRow').style.display = signed ? '' : 'none';
+    const st = $('#bambuState');
+    st.className = 'hint' + (bad ? ' bad' : msg ? ' ok' : '');
+    st.textContent = msg || (signed && !(s.bambuDevices || []).length ? 'К аккаунту не привязано ни одного принтера.' : '');
+  }
+  async function bambuDone(r) {
+    $('#bambuPassword').value = '';
+    if (r.ok) {
+      $('#bambuCodeRow').style.display = 'none';
+      s = await api.getSettings();
+      renderBambu(`Готово ✓ Принтеров в аккаунте: ${r.devices.length}`);
+      setTimeout(() => $('#testPrinter').click(), 400);
+    } else if (r.need) {
+      $('#bambuCodeRow').style.display = '';
+      $('#bambuCodeHint').textContent = r.need === 'tfa' ? 'Код из приложения двухфакторной защиты.' : 'Bambu прислал код на почту. Введи его здесь.';
+      $('#bambuCode').focus();
+    } else {
+      const st = $('#bambuAccHint');
+      st.className = 'hint bad';
+      st.textContent = r.error;
+    }
+  }
+  $('#bambuLoginBtn').onclick = async () => {
+    const st = $('#bambuAccHint');
+    st.className = 'hint';
+    st.textContent = 'Вхожу…';
+    bambuDone(await api.bambuLogin({ email: $('#bambuEmail').value.trim(), password: $('#bambuPassword').value, region: $('#bambuRegion').value }));
+  };
+  $('#bambuPassword').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#bambuLoginBtn').click(); });
+  $('#bambuCodeBtn').onclick = async () => {
+    $('#bambuCodeHint').textContent = 'Проверяю…';
+    bambuDone(await api.bambuCode($('#bambuCode').value.trim()));
+  };
+  $('#bambuCode').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#bambuCodeBtn').click(); });
+  $('#bambuDevice').onchange = async () => {
+    const d = (s.bambuDevices || []).find((x) => x.id === $('#bambuDevice').value);
+    await save({ printerSerial: $('#bambuDevice').value, printerName: d ? d.name : '' });
+    $('#testPrinter').click();
+  };
+  $('#bambuLogout').onclick = async () => {
+    await api.bambuLogout();
+    s = await api.getSettings();
+    $('#printerType').value = 'none';
+    applyPrinterType();
+  };
   $('#savePrinterKey').onclick = async () => {
     await save({ printerKey: $('#printerKey').value.trim() });
     $('#printerKey').value = '';

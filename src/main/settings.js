@@ -51,6 +51,13 @@ const DEFAULTS = {
   printerUser: 'maker', // PrusaLink digest login
   printerKeyEnc: '', // access code / API key / password, DPAPI-encrypted
   printerName: '',
+  // Bambu Lab through the cloud (printerType 'bambucloud'): the account, never its password.
+  bambuEmail: '',
+  bambuRegion: 'global', // global | china
+  bambuUser: '', // u_<uid>, the MQTT user
+  bambuDevices: [], // [{id, name, model, online}] from the account
+  bambuTokenEnc: '', // access token (~3 months), DPAPI-encrypted
+  bambuTokenAt: 0,
 };
 
 class Settings extends EventEmitter {
@@ -74,9 +81,9 @@ class Settings extends EventEmitter {
 
   // Public view for the renderer: never exposes the key itself.
   publicView() {
-    const { apiKeyEnc, printerKeyEnc, ...rest } = this.data;
+    const { apiKeyEnc, printerKeyEnc, bambuTokenEnc, ...rest } = this.data;
     const key = this.getApiKey();
-    return { ...rest, liteActive: liteActive(this.data.perfMode), hasApiKey: !!key, apiKeyHint: key ? `${key.slice(0, 10)}…${key.slice(-4)}` : '', hasPrinterKey: !!printerKeyEnc };
+    return { ...rest, liteActive: liteActive(this.data.perfMode), hasApiKey: !!key, apiKeyHint: key ? `${key.slice(0, 10)}…${key.slice(-4)}` : '', hasPrinterKey: !!printerKeyEnc, hasBambuToken: !!bambuTokenEnc };
   }
 
   update(patch) {
@@ -89,7 +96,12 @@ class Settings extends EventEmitter {
       this.data.printerKeyEnc = this.encrypt(p.printerKey);
       delete p.printerKey;
     }
-    for (const k of Object.keys(p)) if (k in DEFAULTS && k !== 'apiKeyEnc' && k !== 'printerKeyEnc') this.data[k] = p[k];
+    if ('bambuToken' in p) {
+      this.data.bambuTokenEnc = this.encrypt(p.bambuToken);
+      delete p.bambuToken;
+    }
+    // Encrypted values are set only through the fields above, never directly.
+    for (const k of Object.keys(p)) if (k in DEFAULTS && !k.endsWith('Enc')) this.data[k] = p[k];
     this.save();
     this.emit('changed', this.publicView());
   }
@@ -111,6 +123,7 @@ class Settings extends EventEmitter {
   }
 
   getPrinterKey() { return this.decrypt(this.data.printerKeyEnc); }
+  getBambuToken() { return this.decrypt(this.data.bambuTokenEnc); }
 
   setApiKey(key) {
     key = (key || '').trim();
