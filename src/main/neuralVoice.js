@@ -79,7 +79,7 @@ function start(rate) {
   const lengthScale = (1.06 / Math.max(0.5, Math.min(2, rate || 1))).toFixed(3);
   // Lower noise_scale / noise_w than Piper's defaults (0.667 / 0.8): steadier, cleaner delivery without wobbles.
   proc = spawn(piperExe(), ['--model', modelPath(), '--output_dir', outDir, '--length_scale', lengthScale,
-    '--noise_scale', '0.5', '--noise_w', '0.6', '--sentence_silence', '0.22', '--quiet'], {
+    '--noise_scale', '0.45', '--noise_w', '0.55', '--sentence_silence', '0.18', '--quiet'], {
     cwd: path.dirname(piperExe()),
     windowsHide: true,
   });

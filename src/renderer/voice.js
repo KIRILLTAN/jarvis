@@ -397,32 +397,23 @@
       }
       return this.speakSystem(clean, { voice, lang, rate, pitch });
     },
-    // Voice chain: a touch lower and slower, warm low end, clear presence, soft compression and a
-    // faint room so it sounds like a calm AI butler rather than a dry recording.
+    // Voice chain: clean and close, like a good studio mic. No reverb (it made the voice sound
+    // far away, "outdoors"), no pitch change, gentle EQ and a soft limiter so loud parts never clip.
     chain() {
       if (this.fx) return this.fx;
-      const ctx = new AudioContext();
-      const hp = Object.assign(ctx.createBiquadFilter(), { type: 'highpass' }); hp.frequency.value = 75;
-      const warm = Object.assign(ctx.createBiquadFilter(), { type: 'lowshelf' }); warm.frequency.value = 200; warm.gain.value = 3;
-      const mud = Object.assign(ctx.createBiquadFilter(), { type: 'peaking' }); mud.frequency.value = 450; mud.Q.value = 1.1; mud.gain.value = -1.5;
-      const presence = Object.assign(ctx.createBiquadFilter(), { type: 'peaking' }); presence.frequency.value = 3000; presence.Q.value = 0.9; presence.gain.value = 2;
-      const air = Object.assign(ctx.createBiquadFilter(), { type: 'highshelf' }); air.frequency.value = 9000; air.gain.value = -2.5;
+      const ctx = new AudioContext({ latencyHint: 'playback' });
+      const hp = Object.assign(ctx.createBiquadFilter(), { type: 'highpass' }); hp.frequency.value = 70; hp.Q.value = 0.7;
+      const body = Object.assign(ctx.createBiquadFilter(), { type: 'lowshelf' }); body.frequency.value = 180; body.gain.value = 1.5;
+      const box = Object.assign(ctx.createBiquadFilter(), { type: 'peaking' }); box.frequency.value = 500; box.Q.value = 1; box.gain.value = -1;
+      const presence = Object.assign(ctx.createBiquadFilter(), { type: 'peaking' }); presence.frequency.value = 2800; presence.Q.value = 0.8; presence.gain.value = 1.5;
+      // Piper renders at 22 kHz: everything above ~10 kHz is only resampling hiss.
+      const lp = Object.assign(ctx.createBiquadFilter(), { type: 'lowpass' }); lp.frequency.value = 10000; lp.Q.value = 0.5;
       const comp = ctx.createDynamicsCompressor();
-      comp.threshold.value = -22; comp.knee.value = 12; comp.ratio.value = 3; comp.attack.value = 0.004; comp.release.value = 0.18;
-      const out = ctx.createGain(); out.gain.value = 1.15;
-      const wet = ctx.createGain(); wet.gain.value = 0.09;
-      const verb = ctx.createConvolver();
-      const len = Math.floor(ctx.sampleRate * 0.45);
-      const ir = ctx.createBuffer(2, len, ctx.sampleRate);
-      for (let c = 0; c < 2; c++) {
-        const d = ir.getChannelData(c);
-        for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 3.2);
-      }
-      verb.buffer = ir;
-      hp.connect(warm).connect(mud).connect(presence).connect(air).connect(comp);
-      comp.connect(out);
-      comp.connect(verb).connect(wet).connect(out);
-      out.connect(ctx.destination);
+      comp.threshold.value = -18; comp.knee.value = 10; comp.ratio.value = 2.5; comp.attack.value = 0.006; comp.release.value = 0.2;
+      const limit = ctx.createDynamicsCompressor();
+      limit.threshold.value = -3; limit.knee.value = 0; limit.ratio.value = 20; limit.attack.value = 0.001; limit.release.value = 0.08;
+      const out = ctx.createGain(); out.gain.value = 0.95;
+      hp.connect(body).connect(box).connect(presence).connect(lp).connect(comp).connect(out).connect(limit).connect(ctx.destination);
       this.fx = { ctx, input: hp };
       return this.fx;
     },
@@ -435,7 +426,6 @@
           if (token !== this.token) return resolve();
           const src = ctx.createBufferSource();
           src.buffer = buf;
-          src.playbackRate.value = 0.965; // slightly deeper and calmer
           const g = ctx.createGain();
           g.gain.setValueAtTime(0, ctx.currentTime);
           g.gain.linearRampToValueAtTime(1, ctx.currentTime + 0.012); // no click at the start
