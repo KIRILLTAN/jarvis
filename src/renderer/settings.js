@@ -24,6 +24,36 @@
   // bind generic controls
   function applyProvider(p) {
     document.querySelectorAll('.claude-only').forEach((el) => { el.style.display = p === 'claude' ? '' : 'none'; });
+    document.querySelectorAll('.local-only').forEach((el) => { el.style.display = p === 'local' ? '' : 'none'; });
+    document.querySelectorAll('.alice-only').forEach((el) => { el.style.display = p === 'alice' || !p ? '' : 'none'; });
+    renderLocal();
+  }
+
+  // ---- local model ----
+  const gb = (n) => (n ? `${(n / 1073741824).toFixed(1)} ГБ` : '');
+  const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  let scanning = false;
+  function renderLocal() {
+    const sel = document.querySelector('#localModel');
+    if (!sel) return;
+    const list = (s.localModels || []).slice();
+    if (s.localModel && !list.some((m) => m.id === s.localModel)) {
+      list.unshift({ id: s.localModel, name: s.localModel.replace(/^(gguf|ollama|lmstudio):/, '').split(/[\\/]/).pop(), source: '' });
+    }
+    if (!list.length) {
+      sel.innerHTML = '<option value="">Модель не выбрана: нажми «Найти на компьютере»</option>';
+    } else {
+      sel.innerHTML = list.map((m) => {
+        const where = /^ollama:/.test(m.id) ? 'Ollama' : /^lmstudio:/.test(m.id) ? 'LM Studio' : m.source || '';
+        const label = [m.name, gb(m.size), where].filter(Boolean).join(' · ');
+        return `<option value="${esc(m.id)}" title="${esc(m.id.replace(/^gguf:/, ''))}">${esc(label)}</option>`;
+      }).join('');
+      sel.value = s.localModel || '';
+    }
+    if (scanning) return;
+    const st = document.querySelector('#localState');
+    if (!s.localModel) { st.className = 'hint bad'; st.textContent = list.length ? 'Выбери модель в списке.' : 'Модель не выбрана.'; }
+    else { st.className = 'hint'; st.textContent = /^gguf:/.test(s.localModel) ? 'Файл: ' + s.localModel.slice(5) : ''; }
   }
   // Records a key combination into an Electron accelerator ("Control+Shift+Space", "F2").
   const KEYNAMES = { ' ': 'Space', ArrowUp: 'Up', ArrowDown: 'Down', ArrowLeft: 'Left', ArrowRight: 'Right', Escape: 'Esc', '+': 'Plus' };
@@ -245,7 +275,6 @@
   };
 
   // What the recogniser heard + user corrections ("стрим" -> "стим").
-  const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   async function loadHeard() {
     const heard = await api.voiceRecent();
     const box = $('#heardList');
@@ -319,6 +348,52 @@
     } else b.textContent = 'Последняя версия ✓';
   };
   $('#quit').onclick = () => api.quit();
+
+  // local model buttons
+  $('#localModel').onchange = () => save({ localModel: $('#localModel').value });
+  $('#localScan').onclick = async () => {
+    const b = $('#localScan');
+    if (scanning) { api.localScanStop(); return; }
+    scanning = true;
+    b.textContent = 'Остановить поиск';
+    const st = $('#localState');
+    st.className = 'hint';
+    st.textContent = 'Ищу модели…';
+    let msg = '';
+    let ok = false;
+    try {
+      s = await api.localScan();
+      const n = (s.localModels || []).length;
+      ok = n > 0;
+      msg = ok ? `Нашёл моделей: ${n}. Выбери нужную и нажми «Проверить».` : 'Моделей не нашлось. Скачай файл .gguf или установи Ollama, потом нажми «Выбрать файл…» или поищи ещё раз.';
+    } catch (e) {
+      msg = 'Поиск не удался: ' + e.message;
+    } finally {
+      scanning = false;
+      b.textContent = 'Найти на компьютере';
+      renderLocal();
+      st.className = 'hint ' + (ok ? 'ok' : 'bad');
+      st.textContent = msg;
+    }
+  };
+  $('#localPick').onclick = async () => { s = await api.localPick(); renderLocal(); };
+  $('#localTest').onclick = async () => {
+    const st = $('#localState');
+    const b = $('#localTest');
+    b.disabled = true;
+    st.className = 'hint';
+    st.textContent = 'Запускаю модель…';
+    const r = await api.localTest();
+    b.disabled = false;
+    st.className = 'hint ' + (r.ok ? 'ok' : 'bad');
+    st.textContent = r.ok ? `Работает (${(r.ms / 1000).toFixed(1)} с): «${r.text}»` : `Не получилось: ${r.error}`;
+  };
+  api.onLocalProgress((p) => {
+    const st = $('#localState');
+    if (p.status) { st.className = 'hint'; st.textContent = p.status; return; }
+    if (!scanning) return;
+    st.textContent = p.done ? 'Почти готово…' : `Ищу… найдено: ${p.found}${p.dir ? '. Сейчас: ' + p.dir.slice(-70) : ''}`;
+  });
 
   (async () => {
     s = await api.getSettings();

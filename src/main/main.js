@@ -1,6 +1,6 @@
 // Jarvis — main process.
 const {
-  app, BrowserWindow, Menu, Tray, globalShortcut, ipcMain, nativeImage, nativeTheme,
+  app, BrowserWindow, Menu, Tray, dialog, globalShortcut, ipcMain, nativeImage, nativeTheme,
   net, powerMonitor, protocol, screen, session, shell, systemPreferences,
 } = require('electron');
 const path = require('path');
@@ -8,6 +8,8 @@ const { pathToFileURL } = require('url');
 const { Settings } = require('./settings');
 const { Agent } = require('./agent');
 const { WebAgent } = require('./webAgent');
+const { LocalAgent } = require('./localAgent');
+const localLLM = require('./localLLM');
 
 // Memory: no spare renderer process kept warm "just in case", and no unused media features.
 app.commandLine.appendSwitch('disable-features', 'SpareRendererForSitePerProcess,MediaSessionService,HardwareMediaKeyHandling,WebRtcHideLocalIpsWithMdns');
@@ -58,6 +60,8 @@ let settingsWin;
 let tray;
 let claudeAgent;
 let webAgent;
+let localAgent;
+const llm = new localLLM.LocalLLM();
 let tools;
 let printer;
 let pendingConfirms = new Map();
@@ -245,16 +249,25 @@ function setupAgent() {
   };
   claudeAgent = new Agent({ settings, tools, getContext });
   webAgent = new WebAgent({ tools, getContext, skill: (text) => skills.handle(text, { ui: tools.ui, printer, settings }) });
-  for (const a of [claudeAgent, webAgent]) {
+  localAgent = new LocalAgent({ tools, getContext, settings, llm, skill: (text) => skills.handle(text, { ui: tools.ui, printer, settings }) });
+  for (const a of [claudeAgent, webAgent, localAgent]) {
     for (const ev of ['status', 'delta', 'text', 'done', 'error', 'cancelled', 'new-step', 'reset']) {
       a.on(ev, (data) => send('agent:event', { type: ev, ...(typeof data === 'string' ? { text: data } : data || {}) }));
     }
   }
 }
 
+// A sensible first pick among found .gguf files: the biggest one that still fits in memory easily.
+function pickDefault(list) {
+  const ram = require('os').totalmem();
+  const fits = list.filter((m) => m.kind !== 'gguf' || m.size < ram * 0.45);
+  return (fits[0] || list[list.length - 1]).id;
+}
+
 // The active brain: free Alice web chat by default, Claude API when chosen in settings.
 function agent() {
-  return settings.get('provider') === 'claude' ? claudeAgent : webAgent;
+  const p = settings.get('provider');
+  return p === 'claude' ? claudeAgent : p === 'local' ? localAgent : webAgent;
 }
 
 // Finished / paused / failed prints: ring, show and say it, even if the island is hidden.
@@ -346,7 +359,41 @@ function setupIpc() {
   });
   ipcMain.on('agent:cancel', () => agent().cancel());
   ipcMain.on('alice:show', () => webAgent.show());
-  ipcMain.on('agent:warmup', () => { if (agent() === webAgent) webAgent.preload(); });
+  ipcMain.on('agent:warmup', () => { const a = agent(); if (a === webAgent || a === localAgent) a.preload(); });
+  // Local models: search the PC, pick a file, test.
+  let scanCtrl = null;
+  ipcMain.handle('local:scan', async (e) => {
+    if (scanCtrl) scanCtrl.abort();
+    const ctrl = new AbortController();
+    scanCtrl = ctrl;
+    const list = await localLLM.scanAll({ signal: ctrl.signal, onProgress: (p) => { if (!e.sender.isDestroyed()) e.sender.send('local:progress', p); } });
+    if (scanCtrl === ctrl) scanCtrl = null;
+    settings.update({ localModels: list.map(({ id, name, size, source }) => ({ id, name, size, source })) });
+    if (!settings.get('localModel') && list.length) settings.update({ localModel: list[0].kind === 'gguf' ? pickDefault(list) : list[0].id });
+    return settings.publicView();
+  });
+  ipcMain.on('local:scan-stop', () => { if (scanCtrl) scanCtrl.abort(); });
+  ipcMain.handle('local:pick', async (e) => {
+    const win = BrowserWindow.fromWebContents(e.sender);
+    const r = await dialog.showOpenDialog(win, { title: 'Файл локальной модели', filters: [{ name: 'Модель GGUF', extensions: ['gguf'] }], properties: ['openFile'] });
+    if (r.canceled || !r.filePaths[0]) return settings.publicView();
+    const info = await localLLM.ggufInfo(r.filePaths[0]);
+    const list = (settings.get('localModels') || []).filter((m) => m.id !== info.id);
+    settings.update({ localModels: [{ id: info.id, name: info.name, size: info.size, source: info.source }, ...list], localModel: info.id });
+    return settings.publicView();
+  });
+  ipcMain.handle('local:test', async (e) => {
+    const status = (t) => { if (!e.sender.isDestroyed()) e.sender.send('local:progress', { status: t }); };
+    try {
+      const target = await llm.ensure(settings.get('localModel'), status);
+      status('Модель загружена, спрашиваю…');
+      const t0 = Date.now();
+      const text = await llm.chat(target, [{ role: 'user', content: 'Ответь одним коротким предложением по-русски: ты готов к работе?' }]);
+      return { ok: true, text: text.slice(0, 200), ms: Date.now() - t0 };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  });
   // While the settings page records a new key, global shortcuts would swallow it: pause them.
   ipcMain.on('hotkeys:suspend', (_e, on) => { if (on) globalShortcut.unregisterAll(); else registerHotkey(); });
   ipcMain.on('agent:reset', () => agent().reset());
@@ -506,6 +553,7 @@ app.whenReady().then(() => {
     return;
   }
   if (settings.get('provider') === 'claude' && !settings.getApiKey()) setTimeout(() => openSettings('account'), 1200);
+  if (settings.get('provider') === 'local' && !settings.get('localModel')) setTimeout(() => openSettings('account'), 1200);
   if (settings.get('checkUpdates')) setTimeout(() => checkUpdates(false), 8000);
 });
 
@@ -609,5 +657,5 @@ app.on('second-instance', () => {
     setTimeout(() => send('island:command', { type: 'open-input' }), 900);
   }
 });
-app.on('will-quit', () => globalShortcut.unregisterAll());
+app.on('will-quit', () => { globalShortcut.unregisterAll(); llm.stop(); });
 app.on('window-all-closed', (e) => e.preventDefault());

@@ -5,7 +5,9 @@ const path = require('path');
 const { EventEmitter } = require('events');
 
 const DEFAULTS = {
-  provider: 'alice', // alice (free, web chat) | claude (API key)
+  provider: 'alice', // alice (free, web chat) | claude (API key) | local (model on this PC)
+  localModel: '', // ollama:<name> | lmstudio:<id> | gguf:<path>
+  localModels: [], // last search result
   apiKeyEnc: '',
   model: 'claude-opus-5-5',
   effort: 'medium',

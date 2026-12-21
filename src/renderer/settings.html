@@ -26,14 +26,29 @@
         <h1>Нейросеть</h1>
         <div class="card">
           <div class="row">
-            <div><label>Кто отвечает</label><small class="hint">Мозг Джарвиса. Алиса — бесплатно, без ключа, работает через встроенный браузер и сама ищет в интернете. Claude — умнее, но нужен платный API-ключ.</small></div>
+            <div><label>Кто отвечает</label><small class="hint">Мозг Джарвиса. Алиса — бесплатно, без ключа, работает через встроенный браузер и сама ищет в интернете. Claude — умнее, но нужен платный API-ключ. Своя модель работает прямо на компьютере, без интернета и ключей.</small></div>
             <div class="segmented" data-key="provider">
-              <button value="alice">Алиса</button><button value="claude">Claude API</button>
+              <button value="alice">Алиса</button><button value="claude">Claude API</button><button value="local">Своя модель</button>
             </div>
           </div>
-          <div class="row">
+          <div class="row alice-only">
             <div><label>Окно Алисы</label><small class="hint">Войди в Яндекс ID, чтобы история сохранялась и было меньше ограничений. Необязательно.</small></div>
             <button id="showAlice" class="btn">Открыть</button>
+          </div>
+        </div>
+        <div class="card local-only">
+          <div class="row col">
+            <label>Локальная модель</label>
+            <div class="inline">
+              <select id="localModel" style="flex:1;min-width:0"></select>
+            </div>
+            <div class="inline" style="margin-top:8px;flex-wrap:wrap">
+              <button id="localScan" class="btn primary">Найти на компьютере</button>
+              <button id="localPick" class="btn">Выбрать файл…</button>
+              <button id="localTest" class="btn">Проверить</button>
+            </div>
+            <small id="localState" class="hint"></small>
+            <small class="hint">Подходят модели в формате GGUF (файл .gguf), а также модели из Ollama и LM Studio. Поиск проверяет все диски, это может занять пару минут. Для файла .gguf Джарвис один раз скачает движок llama.cpp (около 30 МБ) и запустит модель на видеокарте, а если её не хватит, то на процессоре. Если модели нет, для начала подойдут Qwen3 8B или Gemma 3 12B в варианте Q4_K_M (5–8 ГБ) с <a href="https://huggingface.co/models?library=gguf" target="_blank">Hugging Face</a>. Интернета у локальной модели нет: свежие новости и цены она не знает.</small>
           </div>
         </div>
         <div class="card claude-only">

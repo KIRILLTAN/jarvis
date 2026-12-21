@@ -433,4 +433,4 @@ function slug(s) {
 }
 function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
 
-module.exports = { WebAgent, parseReply };
+module.exports = { WebAgent, parseReply, INSTRUCTIONS, REMINDER };
