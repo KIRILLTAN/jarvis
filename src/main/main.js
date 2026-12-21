@@ -19,6 +19,7 @@ const skills = require('./skills');
 const { PrinterMonitor } = require('./printer');
 const { ToolRunner, runHelper } = require('./tools');
 const voiceModel = require('./voiceModel');
+const whisper = require('./whisper');
 const neuralVoice = require('./neuralVoice');
 const updater = require('./updater');
 const memory = require('./memory');
@@ -442,6 +443,21 @@ function setupIpc() {
     return `app://bundle/__models/${encodeURIComponent(path.basename(file))}`;
   });
   ipcMain.handle('voice:model-ready', (_e, lang) => voiceModel.isReady(lang));
+  // Whisper: accurate command recognition (mixed Russian / English).
+  const whisperOpts = () => ({ model: settings.get('whisperModel'), lite: !!settings.publicView().liteActive });
+  ipcMain.handle('voice:transcribe', async (_e, wav) => {
+    const t0 = Date.now();
+    try {
+      const text = await whisper.transcribe(Buffer.from(wav), whisperOpts());
+      console.log(`whisper ${Date.now() - t0} ms: ${text}`);
+      return { text };
+    } catch (e) {
+      console.error('whisper', e.message);
+      return { text: '', error: e.message };
+    }
+  });
+  ipcMain.on('voice:whisper-warm', () => { whisper.warm(whisper.pickModel(settings.get('whisperModel'), !!settings.publicView().liteActive), !!settings.publicView().liteActive).catch(() => {}); });
+  ipcMain.handle('voice:whisper-status', () => whisper.status());
   // Neural "Jarvis" voice (Piper). Returns WAV bytes, or null so the caller falls back to the system voice.
   ipcMain.handle('tts:synth', async (_e, { text, rate }) => {
     if (!neuralVoice.isReady()) { downloadNeuralVoice(false); return null; }
@@ -569,6 +585,11 @@ app.whenReady().then(() => {
   setTimeout(() => apps.list().catch(() => {}), 4000);
   setTimeout(() => printer.start(), 3000);
   setTimeout(watchBattery, 20000);
+  // Accurate recognition needs its model (60–180 MB): fetch it quietly in the background.
+  setTimeout(() => {
+    if (settings.get('speechEngine') === 'vosk') return;
+    whisper.install(whisper.pickModel(settings.get('whisperModel'), !!settings.publicView().liteActive)).catch((e) => console.error('whisper install', e.message));
+  }, 15000);
   setTimeout(() => { if (settings.get('voiceReplies') && !settings.get('ttsVoice')) downloadNeuralVoice(false); }, 8000); // warm the app list so «открой стим» is instant
   if (process.env.ISLAND_QUIT_TEST) { // checks that quitting with the Alice window open really ends the process
     setTimeout(() => { webAgent.window(); setTimeout(() => app.quit(), 2000); }, 2000);
@@ -687,5 +708,5 @@ app.on('second-instance', () => {
     setTimeout(() => send('island:command', { type: 'open-input' }), 900);
   }
 });
-app.on('will-quit', () => { globalShortcut.unregisterAll(); llm.stop(); });
+app.on('will-quit', () => { globalShortcut.unregisterAll(); llm.stop(); whisper.stop(); });
 app.on('window-all-closed', (e) => e.preventDefault());

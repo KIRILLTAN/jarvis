@@ -26,7 +26,9 @@ const DEFAULTS = {
   micDeviceId: 'default',
   listenWait: 4, // seconds to wait for a command after «Джарвис» before closing
   speechDefect: false, // looser matching for lisp / burr / swallowed sounds
-  understandEnglish: true, // a second small recogniser for English commands
+  understandEnglish: true, // a second small recogniser for English commands (only without Whisper)
+  speechEngine: 'whisper', // whisper (accurate, mixed languages) | vosk (fast, light)
+  whisperModel: 'auto', // auto | base | small
   speechFixes: [], // [{ heard, meant }] user corrections of what the recogniser hears
   voiceReplies: true,
   ttsVoice: '',

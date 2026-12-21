@@ -349,6 +349,19 @@
   };
   $('#quit').onclick = () => api.quit();
 
+  // Whisper download / readiness line under «Распознавание команд».
+  async function whisperLine() {
+    const el = document.querySelector('#whisperState');
+    if (!el) return;
+    if (s.speechEngine === 'vosk') { el.textContent = ''; return; }
+    const st = await api.whisperStatus();
+    if (st.status === 'downloading') el.textContent = `Скачиваю модель распознавания: ${Math.round((st.progress || 0) * 100)} %`;
+    else if (st.status === 'error') { el.className = 'hint bad'; el.textContent = 'Не удалось скачать модель: ' + st.error; }
+    else el.textContent = '';
+  }
+  whisperLine();
+  setInterval(whisperLine, 2000);
+
   // local model buttons
   $('#localModel').onchange = () => save({ localModel: $('#localModel').value });
   $('#localScan').onclick = async () => {

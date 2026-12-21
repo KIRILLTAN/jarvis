@@ -219,9 +219,26 @@
       };
       tick();
 
+      // The last 12 s of sound at 16 kHz: after «Джарвис» the command is cut from here for Whisper.
+      this.ring = new Float32Array(16000 * 12);
+      this.ringPos = 0; // total samples written
+      this.speechStart = Date.now();
+      this.quietSince = Date.now();
+      const ratio = this.ctx.sampleRate / 16000;
       const node = this.ctx.createScriptProcessor(4096, 1, 1);
       node.onaudioprocess = (ev) => {
         if (this.paused) return;
+        const inp = ev.inputBuffer.getChannelData(0);
+        let sum = 0;
+        for (let i = 0; i < inp.length; i++) sum += inp[i] * inp[i];
+        const rms = Math.sqrt(sum / inp.length);
+        const now = Date.now();
+        if (rms > 0.012) { if (now - this.quietSince > 600) this.speechStart = now - Math.round((inp.length / this.ctx.sampleRate) * 1000); this.quietSince = Infinity; }
+        else if (this.quietSince === Infinity) this.quietSince = now;
+        for (let pos = 0; pos < inp.length; pos += ratio) {
+          this.ring[this.ringPos % this.ring.length] = inp[Math.floor(pos)];
+          this.ringPos++;
+        }
         try { this.recognizer.acceptWaveform(ev.inputBuffer); } catch (err) { console.error('acceptWaveform', err); }
         if (this.enRec) { try { this.enRec.acceptWaveform(ev.inputBuffer); } catch { /* ignore */ } }
       };
@@ -254,6 +271,9 @@
     }
 
     wake(manual) {
+      // Where the command's sound starts: the phrase that had «Джарвис» in it.
+      this.segStart = Math.max(this.speechStart || Date.now(), Date.now() - 10000) - 300;
+      if (this.cfg.whisper) window.island.whisperWarm();
       this.setState('awake');
       this.pushToTalk = !!manual;
       this.emit('wake', { manual });
@@ -335,9 +355,32 @@
       }
     }
 
+    // 16 kHz mono PCM16 WAV of the sound since `fromMs` (epoch ms).
+    cutWav(fromMs) {
+      if (!this.ring) return null;
+      const n = Math.min(this.ring.length, this.ringPos, Math.max(0, Math.round((Date.now() - fromMs) * 16)));
+      if (n < 16000 * 0.4) return null;
+      const buf = new ArrayBuffer(44 + n * 2);
+      const v = new DataView(buf);
+      const w = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+      w(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); w(8, 'WAVE'); w(12, 'fmt ');
+      v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, 16000, true);
+      v.setUint32(28, 32000, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); w(36, 'data'); v.setUint32(40, n * 2, true);
+      // Gentle normalisation: quiet mics are read much better.
+      let peak = 0.0001;
+      for (let i = 0; i < n; i++) peak = Math.max(peak, Math.abs(this.ring[(this.ringPos - n + i) % this.ring.length]));
+      const gain = Math.min(8, 0.8 / peak);
+      for (let i = 0; i < n; i++) {
+        const x = Math.max(-1, Math.min(1, this.ring[(this.ringPos - n + i) % this.ring.length] * gain));
+        v.setInt16(44 + i * 2, x * 0x7fff, true);
+      }
+      return new Uint8Array(buf);
+    }
+
     command(text) {
       clearInterval(this.awakeTimer);
       this.setState('busy');
+      if (this.cfg.whisper) { this.whisperCommand(text); return; }
       if (!this.enRec) { this.emit('command', text); return; }
       const ruConf = this.lastRu && Date.now() - this.lastRu.at < 2000 ? this.lastRu.conf : 0.75;
       const decide = () => {
@@ -357,6 +400,27 @@
       }
     }
 
+    // Whisper re-reads the recorded command (mixed Russian/English, names of games and apps).
+    // If it is slow, fails or hears nothing, the Vosk text is used.
+    async whisperCommand(voskText) {
+      const from = this.segStart || Math.max(this.speechStart || 0, Date.now() - 10000) - 300;
+      this.segStart = 0;
+      await new Promise((r) => setTimeout(r, 250)); // the tail of the last word
+      const wav = this.cutWav(from);
+      let text = voskText;
+      if (wav) {
+        this.emit('transcribing');
+        try {
+          const r = await Promise.race([window.island.transcribe(wav), new Promise((res) => setTimeout(() => res(null), 9000))]);
+          const t = stripWake(r && r.text ? r.text : '', this.cfg.wakeWord);
+          // Whisper sometimes drops half the phrase or hears junk: then the Vosk text is the safer bet.
+          const v = stripWake(voskText, this.cfg.wakeWord);
+          if (t && t.length >= 2 && (!v || t.length >= v.length * 0.5)) text = t;
+        } catch (e) { console.error('whisper', e); }
+      }
+      this.emit('command', text);
+    }
+
     // Called when Claude finished (and stopped speaking): back to wake-word mode.
     idle() {
       clearInterval(this.awakeTimer);
@@ -364,6 +428,17 @@
       if (this.stream) this.setState('sleep');
       else this.setState('off');
     }
+  }
+
+  // «Джарвис, открой Steam.» -> «открой steam» (the wake word and punctuation are not part of the command).
+  function stripWake(text, wakeWord) {
+    let t = String(text || '').trim();
+    const names = ['джарвис', 'jarvis', 'жарвис', 'джервис', 'jervis', 'дарвис', String(wakeWord || '').toLowerCase()].filter(Boolean);
+    const lower = t.toLowerCase();
+    let cut = -1;
+    for (const n of names) { const i = lower.lastIndexOf(n); if (i >= 0 && i + n.length > cut) cut = i + n.length; }
+    if (cut >= 0 && cut < 40 + (names[0].length)) t = t.slice(cut);
+    return t.replace(/^[\s,.:;!?—-]+/, '').replace(/[.!?…]+$/, '').trim();
   }
 
   function avgConf(words) {
