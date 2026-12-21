@@ -4,6 +4,15 @@ const fs = require('fs');
 const path = require('path');
 const { EventEmitter } = require('events');
 
+// A weak PC: little memory or few cores. Auto mode switches to the light look there.
+function weakPc() {
+  const os = require('os');
+  return os.totalmem() < 8.5 * 1024 ** 3 || os.cpus().length <= 4;
+}
+function liteActive(mode) {
+  return mode === 'lite' || (mode !== 'full' && weakPc());
+}
+
 const DEFAULTS = {
   provider: 'alice', // alice (free, web chat) | claude (API key) | local (model on this PC)
   localModel: '', // ollama:<name> | lmstudio:<id> | gguf:<path>
@@ -17,6 +26,7 @@ const DEFAULTS = {
   micDeviceId: 'default',
   listenWait: 4, // seconds to wait for a command after «Джарвис» before closing
   speechDefect: false, // looser matching for lisp / burr / swallowed sounds
+  understandEnglish: true, // a second small recogniser for English commands
   speechFixes: [], // [{ heard, meant }] user corrections of what the recogniser hears
   voiceReplies: true,
   ttsVoice: '',
@@ -27,6 +37,7 @@ const DEFAULTS = {
   allowPcControl: true,
   autostart: false,
   islandStyle: 'auto', // auto | dark | light
+  perfMode: 'auto', // auto | lite | full: lite turns off blur and endless animations, frees memory sooner
   useAccent: true,
   sounds: true,
   displayId: 0,
@@ -63,7 +74,7 @@ class Settings extends EventEmitter {
   publicView() {
     const { apiKeyEnc, printerKeyEnc, ...rest } = this.data;
     const key = this.getApiKey();
-    return { ...rest, hasApiKey: !!key, apiKeyHint: key ? `${key.slice(0, 10)}…${key.slice(-4)}` : '', hasPrinterKey: !!printerKeyEnc };
+    return { ...rest, liteActive: liteActive(this.data.perfMode), hasApiKey: !!key, apiKeyHint: key ? `${key.slice(0, 10)}…${key.slice(-4)}` : '', hasPrinterKey: !!printerKeyEnc };
   }
 
   update(patch) {
@@ -119,4 +130,4 @@ class Settings extends EventEmitter {
   }
 }
 
-module.exports = { Settings, DEFAULTS };
+module.exports = { Settings, DEFAULTS, liteActive, weakPc };

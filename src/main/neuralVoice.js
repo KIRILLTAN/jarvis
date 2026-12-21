@@ -8,7 +8,25 @@ const path = require('path');
 const { prepare } = require('./ttsText');
 
 const VOICE = 'ru_RU-ruslan-medium';
-const BASE = 'https://huggingface.co/rhasspy/piper-voices/resolve/main/ru/ru_RU/ruslan/medium/';
+// Hugging Face is blocked in some countries (Russia): try mirrors one after another.
+const SOURCES = [
+  'https://huggingface.co/rhasspy/piper-voices/resolve/main/ru/ru_RU/ruslan/medium/',
+  'https://hf-mirror.com/rhasspy/piper-voices/resolve/main/ru/ru_RU/ruslan/medium/',
+  'https://github.com/KIRILLTAN/jarvis/releases/download/voices/',
+];
+// Electron's fetch goes through the system proxy / VPN settings, Node's does not.
+const netFetch = (url, opts) => (require('electron').net && require('electron').net.fetch ? require('electron').net.fetch(url, opts) : fetch(url, opts));
+
+// fetch with a time limit for the first byte; a stalled body is caught in download().
+async function get(url, ms = 15000) {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), ms);
+  try {
+    const res = await netFetch(url, { signal: ctrl.signal });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return { res, ctrl };
+  } finally { clearTimeout(t); }
+}
 const SIZE_MB = 63;
 
 const dir = () => path.join(app.getPath('userData'), 'voices');
@@ -28,14 +46,16 @@ const isReady = () => fs.existsSync(modelPath()) && fs.existsSync(modelPath() + 
 const status = () => ({ ready: isReady(), progress, sizeMb: SIZE_MB });
 
 async function download(url, dest, onProgress) {
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`HTTP ${res.status} при загрузке голоса`);
+  const { res, ctrl } = await get(url);
   const total = Number(res.headers.get('content-length')) || 0;
   const out = fs.createWriteStream(dest);
   let done = 0;
   const reader = res.body.getReader();
   for (;;) {
-    const { done: end, value } = await reader.read();
+    const stall = setTimeout(() => ctrl.abort(), 30000); // no data for 30 s: try the next mirror
+    let chunk;
+    try { chunk = await reader.read(); } finally { clearTimeout(stall); }
+    const { done: end, value } = chunk;
     if (end) break;
     done += value.length;
     if (!out.write(Buffer.from(value))) await new Promise((r) => out.once('drain', r));
@@ -52,11 +72,23 @@ function ensure(onProgress = () => {}) {
   if (downloading) return downloading;
   downloading = (async () => {
     fs.mkdirSync(dir(), { recursive: true });
-    const cfg = await (await fetch(BASE + VOICE + '.onnx.json')).json();
-    for (const k of Object.keys(cfg.phoneme_id_map || {})) if ([...k].length !== 1) delete cfg.phoneme_id_map[k];
     const part = modelPath() + '.part';
-    progress = 0;
-    await download(BASE + VOICE + '.onnx', part, (p) => { progress = p; onProgress(p); });
+    let cfg = null;
+    const errors = [];
+    for (const base of SOURCES) {
+      try {
+        cfg = await (await get(base + VOICE + '.onnx.json')).res.json();
+        progress = 0;
+        await download(base + VOICE + '.onnx', part, (p) => { progress = p; onProgress(p); });
+        break;
+      } catch (e) {
+        errors.push(`${new URL(base).host}: ${e.message}`);
+        cfg = null;
+        try { fs.rmSync(part, { force: true }); } catch { /* ignore */ }
+      }
+    }
+    if (!cfg) throw new Error('Не удалось скачать голос (' + errors.join('; ') + ')');
+    for (const k of Object.keys(cfg.phoneme_id_map || {})) if ([...k].length !== 1) delete cfg.phoneme_id_map[k];
     fs.writeFileSync(modelPath() + '.json', JSON.stringify(cfg));
     fs.renameSync(part, modelPath());
     progress = null;

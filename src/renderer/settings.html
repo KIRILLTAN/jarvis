@@ -98,6 +98,10 @@
             <input type="checkbox" class="switch" data-key="speechDefect" />
           </div>
           <div class="row">
+            <div><label>Понимать английский</label><small class="hint">Можно говорить и по-английски: «Jarvis, open Steam». Джарвис сам поймёт, на каком языке ты сказал. Нужна ещё одна модель (40 МБ, скачается сама), немного больше нагрузка на процессор.</small></div>
+            <input type="checkbox" class="switch" data-key="understandEnglish" />
+          </div>
+          <div class="row">
             <div><label>Сколько ждать команду</label><small class="hint">Если «Джарвис» сработал случайно и ты молчишь, островок закроется через это время. Можно сказать «отмена» или «ничего».</small></div>
             <div class="segmented" data-key="listenWait">
               <button value="3">3 с</button><button value="4">4 с</button><button value="6">6 с</button><button value="9">9 с</button>
@@ -155,6 +159,12 @@
       <section id="look" class="page">
         <h1>Внешний вид</h1>
         <div class="card">
+          <div class="row">
+            <div><label>Режим для слабых ПК</label><small class="hint">Без размытия и бесконечных анимаций, нейросеть раньше выгружается из памяти. «Авто» включает его, если памяти меньше 8 ГБ или у процессора 4 ядра и меньше.</small></div>
+            <div class="segmented" data-key="perfMode">
+              <button value="auto">Авто</button><button value="lite">Вкл</button><button value="full">Выкл</button>
+            </div>
+          </div>
           <div class="row">
             <div><label>Цвет островка</label><small class="hint">«Как в системе» следует за светлой/тёмной темой Windows.</small></div>
             <div class="segmented" data-key="islandStyle">

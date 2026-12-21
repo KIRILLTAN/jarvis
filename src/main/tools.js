@@ -165,6 +165,16 @@ const TOOL_DEFS = [
     },
   },
   {
+    name: 'ui_look',
+    description: 'Read what is in the foreground window right now: buttons, tabs, menu items, fields and on-screen text, numbered. Use it before ui_click to work inside an app (Steam, Discord, settings dialogs...).',
+    input_schema: { type: 'object', properties: { ocr: { type: 'boolean', description: 'Also read the screen text with OCR (slower, for games and custom UIs)' } }, additionalProperties: false },
+  },
+  {
+    name: 'ui_click',
+    description: 'Press an element in the foreground window by its number from the last ui_look or by (part of) its visible name.',
+    input_schema: { type: 'object', properties: { target: { type: 'string' } }, required: ['target'], additionalProperties: false },
+  },
+  {
     name: 'files',
     description: 'Work with files and folders on this PC. Paths may be absolute or human ("Рабочий стол/план.txt", "Документы/Учёба", "Загрузки/x.py"); relative paths go to the desktop. create never overwrites (adds " (2)"), trash moves to the Recycle Bin. Use it when the user asks to create, save, read, find, rename or delete files.',
     input_schema: {
@@ -365,6 +375,16 @@ class ToolRunner {
       return 'copied';
     }
     return clipboard.readText() || '(clipboard is empty)';
+  }
+
+  async t_ui_look({ ocr } = {}) {
+    this.ui.status('Смотрю на экран…', 'tool');
+    return (await require('./screen').look({ withOcr: ocr ? true : 'auto' })).text;
+  }
+
+  async t_ui_click({ target }) {
+    this.ui.status(`Нажимаю «${target}»…`, 'tool');
+    return require('./screen').click(target, { settings: this.settings });
   }
 
   async t_files(input) {

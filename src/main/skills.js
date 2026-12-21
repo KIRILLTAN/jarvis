@@ -316,6 +316,48 @@ const SKILLS = [
     },
   },
   {
+    // Steam pages straight through steam:// links: instant and needs no clicking.
+    name: 'steam',
+    re: /(стим|steam|стиме|стима)/,
+    run: async (t) => {
+      const pages = [
+        [/библиотек|мои игры|игры в (стим|стиме)/, 'steam://nav/games', 'библиотеку'],
+        [/загрузк|скачивани/, 'steam://nav/downloads', 'загрузки'],
+        [/друз|друг|чат/, 'steam://open/friends', 'друзей'],
+        [/магазин|стор|store/, 'steam://store', 'магазин'],
+        [/настройк|параметр/, 'steam://open/settings', 'настройки'],
+        [/профил/, 'steam://url/SteamIDMyProfile', 'профиль'],
+        [/сообществ|community/, 'steam://url/CommunityHome', 'сообщество'],
+        [/инвентар/, 'steam://url/SteamIDMyProfile/inventory', 'инвентарь'],
+        [/скриншот|скрины/, 'steam://open/screenshots', 'скриншоты'],
+        [/консол/, 'steam://open/console', 'консоль'],
+      ];
+      if (!/^(открой|покажи|зайди в|перейди в|запусти|включи)\s/.test(t)) return null;
+      const p = pages.find(([re]) => re.test(t));
+      if (!p) return null;
+      await start(p[1]);
+      return { say: `Открываю ${p[2]} Steam, сэр.` };
+    },
+  },
+  {
+    name: 'screen-look',
+    re: /^(что (у меня )?(на|сейчас на) экране|что ты видишь|посмотри на экран|прочитай (что на )?экран|что в (этом|активном) окне)/,
+    run: async () => {
+      const r = await require('./screen').look({ withOcr: true });
+      return { say: r.count ? `Вижу окно ${r.window.title || r.window.process || ''}. Подробности на экране.` : 'Не получилось ничего прочитать в этом окне, сэр.', panel: { title: 'Что на экране', markdown: '```\n' + r.text + '\n```' } };
+    },
+  },
+  {
+    name: 'screen-click',
+    re: /^(нажми|кликни|щёлкни|щелкни|ткни)( на| по)? (кнопку |пункт |вкладку |ссылку )?(.+)$/,
+    run: async (t, ctx) => {
+      const what = t.replace(/^(нажми|кликни|щёлкни|щелкни|ткни)( на| по)? (кнопку |пункт |вкладку |ссылку )?/, '');
+      if (/^(клавиш|enter|энтер|пробел|escape|эскейп|ctrl|контрол|alt|альт|f\d)/.test(what)) return null; // keys: the brain sends them
+      const r = await require('./screen').click(what, { settings: ctx.settings });
+      return { say: r + ', сэр.' };
+    },
+  },
+  {
     name: 'open-folder',
     re: /^(открой|покажи|зайди в|перейди в) (папку )?(рабочий стол|документы|загрузки|изображения|картинки|фото|музыку|музыка|видео|скриншоты|снимки экрана|заметки|мои заметки|домашнюю папку)$/,
     run: async (t) => {

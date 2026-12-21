@@ -10,12 +10,15 @@
 //   wininput active                      JSON of the foreground window
 //   wininput windows                     JSON list of visible windows
 //   wininput focus <title-or-process substring>
+//   wininput uia [max]                   JSON: what is on screen in the foreground window (buttons, menus, text)
+//   wininput uiaclick <name>             press the element whose name matches best (Invoke / Select / Toggle / click)
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using System.Windows.Automation;
 
 static class WinInput
 {
@@ -328,6 +331,159 @@ static class WinInput
         return 0;
     }
 
+    // ---------- UI Automation: see and press things inside apps ----------
+
+    static bool Interesting(ControlType t)
+    {
+        return t == ControlType.Button || t == ControlType.MenuItem || t == ControlType.Hyperlink || t == ControlType.ListItem
+            || t == ControlType.TabItem || t == ControlType.TreeItem || t == ControlType.CheckBox || t == ControlType.RadioButton
+            || t == ControlType.ComboBox || t == ControlType.Edit || t == ControlType.SplitButton
+            || t == ControlType.DataItem || t == ControlType.Document || t == ControlType.Text || t == ControlType.Slider;
+    }
+
+    static string TypeName(ControlType t)
+    {
+        string n = t.ProgrammaticName;
+        int i = n.LastIndexOf('.');
+        return i >= 0 ? n.Substring(i + 1) : n;
+    }
+
+    class Found { public AutomationElement El; public string Type; public string Name; public System.Windows.Rect R; }
+
+    [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr parent, EnumWindowsProcA cb, IntPtr l);
+    delegate bool EnumWindowsProcA(IntPtr h, IntPtr l);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder sb, int n);
+    [DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr h, uint msg, IntPtr w, IntPtr l, uint flags, uint timeout, out IntPtr result);
+
+    // Chromium-based apps (Steam, Discord, browsers, Electron) build their accessibility tree only
+    // when a screen reader asks for it: knock on their render window the way one does.
+    static bool WakeChromium(IntPtr top)
+    {
+        bool any = false;
+        EnumChildWindows(top, delegate (IntPtr h, IntPtr l)
+        {
+            StringBuilder sb = new StringBuilder(128);
+            GetClassName(h, sb, 128);
+            if (sb.ToString().StartsWith("Chrome_RenderWidgetHostHWND"))
+            {
+                IntPtr r;
+                SendMessageTimeout(h, 0x003D /* WM_GETOBJECT */, IntPtr.Zero, new IntPtr(-4) /* OBJID_CLIENT */, 2, 500, out r);
+                SendMessageTimeout(h, 0x003D, IntPtr.Zero, new IntPtr(-25) /* UiaRootObjectId */, 2, 500, out r);
+                any = true;
+            }
+            return true;
+        }, IntPtr.Zero);
+        return any;
+    }
+
+    static List<Found> Collect(int max, int msBudget)
+    {
+        List<Found> list = new List<Found>();
+        IntPtr fg = GetForegroundWindow();
+        if (fg == IntPtr.Zero) return list;
+        if (WakeChromium(fg)) Thread.Sleep(350);
+        AutomationElement root = AutomationElement.FromHandle(fg);
+        System.Windows.Rect win = root.Current.BoundingRectangle;
+        TreeWalker walker = TreeWalker.ControlViewWalker;
+        Stopwatch sw = Stopwatch.StartNew();
+        Queue<KeyValuePair<AutomationElement, int>> q = new Queue<KeyValuePair<AutomationElement, int>>();
+        q.Enqueue(new KeyValuePair<AutomationElement, int>(root, 0));
+        HashSet<string> seen = new HashSet<string>();
+        int visited = 0;
+        while (q.Count > 0 && list.Count < max && sw.ElapsedMilliseconds < msBudget && visited < 6000)
+        {
+            KeyValuePair<AutomationElement, int> kv = q.Dequeue();
+            AutomationElement el = kv.Key;
+            visited++;
+            try
+            {
+                AutomationElement.AutomationElementInformation c = el.Current;
+                if (kv.Value > 0 && Interesting(c.ControlType) && !c.IsOffscreen)
+                {
+                    string name = (c.Name ?? "").Trim();
+                    if (name.Length == 0 && c.ControlType == ControlType.Edit) name = "(поле ввода)";
+                    System.Windows.Rect r = c.BoundingRectangle;
+                    if (name.Length > 0 && name.Length < 200 && !r.IsEmpty && r.Width > 2 && r.Height > 2 && win.IntersectsWith(r))
+                    {
+                        string key = TypeName(c.ControlType) + "|" + name + "|" + (int)r.X + "|" + (int)r.Y;
+                        if (seen.Add(key)) list.Add(new Found { El = el, Type = TypeName(c.ControlType), Name = name, R = r });
+                    }
+                }
+                if (kv.Value < 40)
+                {
+                    AutomationElement ch = walker.GetFirstChild(el);
+                    while (ch != null)
+                    {
+                        q.Enqueue(new KeyValuePair<AutomationElement, int>(ch, kv.Value + 1));
+                        ch = walker.GetNextSibling(ch);
+                    }
+                }
+            }
+            catch { }
+        }
+        return list;
+    }
+
+    static int Uia(string[] args)
+    {
+        int max = args.Length > 1 ? int.Parse(args[1]) : 150;
+        IntPtr fg = GetForegroundWindow();
+        List<Found> list = Collect(max, 5000);
+        StringBuilder sb = new StringBuilder();
+        sb.Append("{\"window\":").Append(WinJson(fg)).Append(",\"items\":[");
+        for (int i = 0; i < list.Count; i++)
+        {
+            Found f = list[i];
+            if (i > 0) sb.Append(',');
+            sb.Append("{\"type\":\"").Append(f.Type).Append("\",\"name\":\"").Append(Esc(f.Name))
+              .Append("\",\"x\":").Append((int)(f.R.X + f.R.Width / 2)).Append(",\"y\":").Append((int)(f.R.Y + f.R.Height / 2)).Append('}');
+        }
+        sb.Append("]}");
+        Console.WriteLine(sb.ToString());
+        return 0;
+    }
+
+    static int Score(string name, string q)
+    {
+        string n = name.ToLowerInvariant().Trim();
+        if (n == q) return 100;
+        if (n.StartsWith(q)) return 80;
+        if (n.Contains(q)) return 60;
+        if (q.Contains(n) && n.Length >= 3) return 40;
+        return 0;
+    }
+
+    static int UiaClick(string[] args)
+    {
+        string q = string.Join(" ", args, 1, args.Length - 1).ToLowerInvariant().Trim();
+        List<Found> list = Collect(400, 6000);
+        Found best = null; int bestScore = 0;
+        foreach (Found f in list)
+        {
+            int sc = Score(f.Name, q);
+            if (f.Type == "Text" || f.Type == "Document") sc -= 5; // prefer real controls
+            if (sc > bestScore) { bestScore = sc; best = f; }
+        }
+        if (best == null || bestScore < 35) { Console.Error.WriteLine("not found"); return 1; }
+        string how = "click";
+        try
+        {
+            object pat;
+            if (best.El.TryGetCurrentPattern(InvokePattern.Pattern, out pat)) { ((InvokePattern)pat).Invoke(); how = "invoke"; }
+            else if (best.El.TryGetCurrentPattern(SelectionItemPattern.Pattern, out pat)) { ((SelectionItemPattern)pat).Select(); how = "select"; }
+            else if (best.El.TryGetCurrentPattern(TogglePattern.Pattern, out pat)) { ((TogglePattern)pat).Toggle(); how = "toggle"; }
+            else if (best.El.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out pat)) { ((ExpandCollapsePattern)pat).Expand(); how = "expand"; }
+            else Click((int)(best.R.X + best.R.Width / 2), (int)(best.R.Y + best.R.Height / 2), "left", false);
+        }
+        catch
+        {
+            Click((int)(best.R.X + best.R.Width / 2), (int)(best.R.Y + best.R.Height / 2), "left", false);
+            how = "click";
+        }
+        Console.WriteLine("{\"pressed\":\"" + Esc(best.Name) + "\",\"type\":\"" + best.Type + "\",\"how\":\"" + how + "\"}");
+        return 0;
+    }
+
     static int Main(string[] args)
     {
         Console.OutputEncoding = Encoding.UTF8;
@@ -368,6 +524,10 @@ static class WinInput
                     break;
                 case "volume":
                     return Volume(args);
+                case "uia":
+                    return Uia(args);
+                case "uiaclick":
+                    return UiaClick(args);
                 case "raise":
                     return RaiseNew(int.Parse(args[1]), args.Length > 2 ? string.Join(" ", args, 2, args.Length - 2) : "");
                 case "focus":

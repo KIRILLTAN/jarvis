@@ -49,6 +49,17 @@ static class Program
     public const string AssetSuffix = "-win-x64.zip";
 
     // The folder Jarvis lives in: remembered in HKCU\Software\Jarvis, default under %LOCALAPPDATA%\Programs.
+    // Desktop shortcut wanted? Chosen on first install; unset means yes (older installs).
+    public static bool DesktopShortcut
+    {
+        get
+        {
+            try { object v = Registry.GetValue(@"HKEY_CURRENT_USER\" + RegKey, "DesktopShortcut", 1); return !(v is int) || (int)v != 0; }
+            catch { return true; }
+        }
+        set { try { using (RegistryKey k = Registry.CurrentUser.CreateSubKey(RegKey)) k.SetValue("DesktopShortcut", value ? 1 : 0, RegistryValueKind.DWord); } catch { } }
+    }
+
     public static string InstallDir
     {
         get
@@ -173,13 +184,21 @@ class SetupForm : Form
 
     bool choosing = false;
     Button btnChange, btnInstall;
+    CheckBox chkDesktop;
+
+    void SetHeight(int h)
+    {
+        ClientSize = new Size(440, h);
+        using (GraphicsPath p = RoundRect(new Rectangle(0, 0, Width, Height), 22)) Region = new Region(p);
+        Invalidate();
+    }
 
     void StartWork()
     {
         new Thread(Work) { IsBackground = true }.Start();
     }
 
-    Button MakeButton(string text, bool primary, int x, int w)
+    Button MakeButton(string text, bool primary, int x, int w, int y = 176)
     {
         Button b = new Button();
         b.Text = text;
@@ -190,7 +209,7 @@ class SetupForm : Form
         b.ForeColor = primary ? Color.White : (dark ? Color.FromArgb(245, 245, 247) : Color.FromArgb(29, 29, 31));
         b.Font = new Font("Segoe UI Semibold", 9.5f);
         b.Cursor = Cursors.Hand;
-        b.SetBounds(x, 176, w, 34);
+        b.SetBounds(x, y, w, 34);
         Controls.Add(b);
         return b;
     }
@@ -200,8 +219,19 @@ class SetupForm : Form
     {
         choosing = true;
         Set("Куда установить?", Program.InstallDir, -1);
-        btnChange = MakeButton("Изменить папку…", false, 28, 160);
-        btnInstall = MakeButton("Установить", true, 252, 160);
+        SetHeight(266);
+        chkDesktop = new CheckBox();
+        chkDesktop.Text = "Создать ярлык на рабочем столе";
+        chkDesktop.Checked = true;
+        chkDesktop.AutoSize = true;
+        chkDesktop.Font = new Font("Segoe UI", 9.5f);
+        chkDesktop.ForeColor = dark ? Color.FromArgb(245, 245, 247) : Color.FromArgb(29, 29, 31);
+        chkDesktop.BackColor = Color.Transparent;
+        chkDesktop.Cursor = Cursors.Hand;
+        chkDesktop.Location = new Point(28, 172);
+        Controls.Add(chkDesktop);
+        btnChange = MakeButton("Изменить папку…", false, 28, 160, 212);
+        btnInstall = MakeButton("Установить", true, 252, 160, 212);
         btnChange.Click += delegate
         {
             using (FolderBrowserDialog dlg = new FolderBrowserDialog())
@@ -226,7 +256,9 @@ class SetupForm : Form
         btnInstall.Click += delegate
         {
             Program.InstallDir = Program.InstallDir; // remember the choice
-            Controls.Remove(btnChange); Controls.Remove(btnInstall);
+            Program.DesktopShortcut = chkDesktop.Checked;
+            Controls.Remove(btnChange); Controls.Remove(btnInstall); Controls.Remove(chkDesktop);
+            SetHeight(230);
             choosing = false;
             StartWork();
         };
@@ -365,7 +397,7 @@ class SetupForm : Form
         {
             CopySelf();
             RemoveOldClaudeIsland();
-            Shortcuts(appExe);       // keep Windows registration fresh on every launch
+            Shortcuts(appExe, false); // keep the Start menu entry fresh; never re-add a deleted desktop icon
             RegisterUninstall(tag);
             Launch(appExe, "Установлена последняя версия " + tag);
             return;
@@ -567,13 +599,16 @@ class SetupForm : Form
         get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), Program.DisplayName + ".lnk"); }
     }
 
-    void Shortcuts(string appExe)
+    void Shortcuts(string appExe, bool desktop = true)
     {
         const string desc = "Джарвис — голосовой ИИ-ассистент";
         try { TryDelete(StartMenuDir); } catch { }
         try { File.Delete(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), Program.AppName + ".lnk")); } catch { }
         try { AppLink.Create(StartMenuLink, appExe, desc, Program.AppUserModelId); }
         catch { try { CreateShortcut(StartMenuLink, appExe, "", desc); } catch { } }
+        if (!Program.DesktopShortcut) { try { File.Delete(DesktopLink); } catch { } return; }
+        if (!desktop && File.Exists(DesktopLink)) desktop = true; // refresh an existing one
+        if (!desktop) return;
         try { AppLink.Create(DesktopLink, appExe, desc, Program.AppUserModelId); }
         catch { try { CreateShortcut(DesktopLink, appExe, "", desc); } catch { } }
     }

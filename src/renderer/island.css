@@ -524,3 +524,15 @@ body.stowed #island, body.stowed #panels { pointer-events: none; }
   body.stow-out #island, body.stow-out #panels { animation-duration: 1ms; }
   body.stow-in #island, body.stow-in #panels { animation-duration: 1ms; }
 }
+
+/* Light mode for weak PCs: no blur, no endless animations, shorter transitions. */
+html.lite *, html.lite *::before, html.lite *::after {
+  backdrop-filter: none !important;
+  filter: none !important;
+  animation-iteration-count: 1 !important;
+  text-shadow: none !important;
+}
+html.lite .panel { background: var(--panel-solid, rgba(28, 28, 30, 0.97)); }
+html[data-island="light"].lite .panel { background: rgba(246, 246, 248, 0.98); }
+html.lite .answer-text .word { animation: none !important; }
+html.lite .island-glow { display: none !important; }

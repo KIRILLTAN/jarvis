@@ -249,12 +249,40 @@ function setupAgent() {
   };
   claudeAgent = new Agent({ settings, tools, getContext });
   webAgent = new WebAgent({ tools, getContext, skill: (text) => skills.handle(text, { ui: tools.ui, printer, settings }) });
+  webAgent.isLite = () => settings.publicView().liteActive;
+  webAgent.settingsRef = settings;
   localAgent = new LocalAgent({ tools, getContext, settings, llm, skill: (text) => skills.handle(text, { ui: tools.ui, printer, settings }) });
+  localAgent.settingsRef = settings;
   for (const a of [claudeAgent, webAgent, localAgent]) {
     for (const ev of ['status', 'delta', 'text', 'done', 'error', 'cancelled', 'new-step', 'reset']) {
       a.on(ev, (data) => send('agent:event', { type: ev, ...(typeof data === 'string' ? { text: data } : data || {}) }));
     }
   }
+}
+
+// "open steam" -> "открой steam", "volume up" -> "громче"… Anything else stays as said (the brain understands English).
+function englishToLocal(text) {
+  const t = String(text).trim().toLowerCase().replace(/^(please |hey |ok |okay )+/, '').replace(/ please$/, '');
+  if (!/^[a-z0-9 ,.'?!-]+$/.test(t)) return text;
+  const map = [
+    [/^(open|launch|start|run) (.+)$/, 'открой $2'],
+    [/^(close|quit|exit|kill) (.+)$/, 'закрой $2'],
+    [/^(volume up|louder|turn (it )?up( the volume)?)$/, 'громче'],
+    [/^(volume down|quieter|turn (it )?down( the volume)?)$/, 'тише'],
+    [/^(mute|silence)$/, 'выключи звук'],
+    [/^(pause|stop the music|resume|play)$/, 'пауза'],
+    [/^(next|next (song|track))$/, 'следующий трек'],
+    [/^(take a )?screenshot$/, 'скриншот'],
+    [/^what time is it$|^what's the time$/, 'который час'],
+    [/^(what's|what is) the date( today)?$/, 'какое сегодня число'],
+    [/^(battery|battery level|how much battery)/, 'заряд батареи'],
+    [/^(lock|lock the (pc|computer|screen))$/, 'заблокируй компьютер'],
+    [/^(show|minimize) (the )?desktop$|^minimize all( windows)?$/, 'сверни все окна'],
+    [/^(what's|what is) on (the|my) screen$/, 'что на экране'],
+    [/^(click|press|tap) (on )?(.+)$/, 'нажми $3'],
+  ];
+  for (const [re, to] of map) if (re.test(t)) return t.replace(re, to);
+  return text;
 }
 
 // A sensible first pick among found .gguf files: the biggest one that still fits in memory easily.
@@ -330,9 +358,11 @@ function setupIpc() {
       recentHeard.splice(15);
       text = applySpeechFixes(text);
     }
+    // Spoken in English: the quick commands understand the Russian verbs, so map the common ones.
+    const local = englishToLocal(text);
     // Time, battery, volume, music, timers, files, notes, the 3D printer…: answered right here.
     try {
-      const r = await skills.handle(text, { ui: tools.ui, printer, settings });
+      const r = await skills.handle(local, { ui: tools.ui, printer, settings });
       if (r) {
         if (r.panel) send('panel:show', { id: `skill-${r.skill}`, icon: '✨', size: 'normal', ...r.panel });
         if (r.openSettings) setTimeout(() => openSettings(r.openSettings), 900);
@@ -342,7 +372,7 @@ function setupIpc() {
     } catch (e) { console.error('skills', e); }
     // "открой стим" and the like: launch the installed app right away, no need to ask the brain.
     try {
-      const name = await apps.openFromCommand(text, { loose: !!settings.get('speechDefect') });
+      const name = await apps.openFromCommand(local, { loose: !!settings.get('speechDefect') });
       if (name) { send('agent:event', { type: 'done', text: `Открываю ${name}, сэр.`, source }); return; }
     } catch (e) { console.error('apps', e); }
     // "сколько памяти занято": read it right here, no need to ask the brain how to check.

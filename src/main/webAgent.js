@@ -28,6 +28,8 @@ const INSTRUCTIONS = `Ты — Джарвис, голосовой ИИ-помо�
 @@focus <часть названия окна или процесса> — переключиться на окно
 @@run <команда PowerShell> — выполнить команду PowerShell; результат я пришлю тебе следующим сообщением
 @@windows — получить список открытых окон (результат пришлю)
+@@screen — посмотреть, что сейчас в активном окне: кнопки, вкладки, пункты меню, поля и текст (результат пришлю с номерами)
+@@click <номер или название> — нажать кнопку, вкладку, пункт меню или текст в активном окне (например @@click 7 или @@click Библиотека). Чтобы работать внутри программы, сначала открой её или переключись на неё, потом @@screen, потом @@click; после каждого шага я пришлю результат
 @@sysinfo — узнать загрузку моего ПК: сколько занято оперативной памяти, загрузка процессора, место на дисках, самые тяжёлые программы (результат пришлю)
 @@file <путь> — создать файл; его содержимое пиши на следующих строках, а в конце отдельная строка @@end. Путь пиши по-человечески: «Рабочий стол/Список покупок.txt», «Документы/Учёба/План.md», «Загрузки/код.py». Существующий файл не перезапишется, появится копия с номером
 @@append <путь> — дописать текст в конец файла (тоже блоком до @@end)
@@ -152,6 +154,7 @@ class WebAgent extends EventEmitter {
   // Frees the hidden page's memory when nobody has used it for a while.
   scheduleUnload() {
     clearTimeout(this.unloadTimer);
+    const lite = this.isLite && this.isLite();
     this.unloadTimer = setTimeout(() => {
       if (this.busy || !this.win || this.win.isDestroyed() || this.win.isVisible()) return this.scheduleUnload();
       const w = this.win;
@@ -160,7 +163,7 @@ class WebAgent extends EventEmitter {
       this.homeLoaded = false;
       this.fresh = true;
       w.destroy();
-    }, UNLOAD_MS);
+    }, lite ? 90 * 1000 : UNLOAD_MS);
   }
 
   // Warm the page up while the user is still talking.
@@ -182,6 +185,10 @@ class WebAgent extends EventEmitter {
       webPreferences: { partition: 'persist:alice', contextIsolation: true, backgroundThrottling: false },
     });
     this.win.webContents.setUserAgent(UA);
+    if (!this.blocking) {
+      this.blocking = true;
+      this.win.webContents.session.webRequest.onBeforeRequest({ urls: ['*://*/*'] }, (d, cb) => cb({ cancel: d.resourceType === 'media' }));
+    }
     this.win.webContents.setAudioMuted(true);
     // Closing the Alice window only hides it, except when the app itself is quitting
     // (otherwise the hidden window would keep a zombie process alive and block the next launch).
@@ -249,26 +256,32 @@ class WebAgent extends EventEmitter {
       return true;
     })()`;
     const ok = await this.exec(js);
-    if (!ok) throw new Error('Не получилось отправить запрос. Попробуй ещё раз.');
+    if (!ok) throw code('NOT_SENT');
   }
 
   // Waits for Alice's next answer, emitting the spoken part as it streams.
+  // Fails fast with a code instead of hanging: NOT_SENT (the message never appeared),
+  // NO_START (Alice is silent), STALL (the answer stopped growing half-way).
   async readAnswer(prevCount) {
     let lastMd = '';
     this.searchingShown = false;
     this.lastEmitted = '';
     let stableSince = Date.now();
+    let sentSeen = false;
     const start = Date.now();
     for (;;) {
       if (this.cancelled) throw new Error('aborted');
-      await sleep(350);
+      await sleep(300);
       const r = await this.exec(EXTRACT).catch(() => null);
-      if (!r) continue;
+      const waited = Date.now() - start;
+      if (!r) { if (waited > 20000) throw code('NO_START'); continue; }
       if (r.captcha) { this.window().show(); this.emit('status', { text: 'Подтверди капчу в открывшемся окне', icon: 'tool' }); continue; }
+      if (r.count > prevCount) sentSeen = true;
       const started = r.count > prevCount && !r.isUser;
       if (!started || !r.md) {
-        if (!started && Date.now() - start > 60000) throw new Error('Не получилось получить ответ. Попробуй ещё раз.');
-        if (started && Date.now() - start > 240000) throw new Error('Слишком долго думаю, сэр. Попробуй ещё раз.');
+        if (!sentSeen && waited > 7000) throw code('NOT_SENT');
+        if (!started && waited > 35000) throw code('NO_START');
+        if (started && waited > 120000) throw code('STALL');
         if (started && !this.searchingShown) { this.searchingShown = true; this.emit('status', { text: 'Джарвис ищет и думает…', icon: 'search' }); }
         continue;
       }
@@ -279,8 +292,29 @@ class WebAgent extends EventEmitter {
         if (text && text !== this.lastEmitted) { this.lastEmitted = text; this.emit('text', { text }); }
       }
       const stableFor = Date.now() - stableSince;
-      if ((r.done && stableFor > 700 && lastMd) || (lastMd && stableFor > 4500)) return lastMd;
-      if (Date.now() - start > 300000) return lastMd;
+      if ((r.done && stableFor > 600) || stableFor > 4000) return lastMd;
+      if (waited > 150000) return lastMd;
+    }
+  }
+
+  // Sends one message and reads the answer. On a dead page it reloads Alice once and sends
+  // again (with the instructions, since the new chat is empty), instead of a long wait and an error.
+  async exchange(message) {
+    for (let attempt = 0; ; attempt++) {
+      const before = await this.exec("document.querySelectorAll('.AliceChat-Message').length").catch(() => 0);
+      try {
+        await this.send(message);
+        return await this.readAnswer(before);
+      } catch (e) {
+        if (this.cancelled || attempt >= 1 || !e.code) {
+          if (e.code) throw new Error(e.code === 'NOT_SENT' ? 'Алиса не принимает запрос. Попробуй ещё раз через минуту, сэр.' : 'Алиса не отвечает. Проверь интернет или попробуй ещё раз, сэр.');
+          throw e;
+        }
+        log(`alice ${e.code}, reloading and retrying`);
+        this.emit('status', { text: 'Переподключаюсь…', icon: 'search' });
+        await this.load(URL_HOME);
+        if (!message.startsWith(INSTRUCTIONS)) message = `${INSTRUCTIONS}\n\n${message}`;
+      }
     }
   }
 
@@ -296,7 +330,7 @@ class WebAgent extends EventEmitter {
       } else if (this.fresh || !this.ready) {
         await this.load(URL_HOME);
       } else {
-        await this.ready;
+        await this.ready.catch(() => this.load(URL_HOME));
       }
       const ctx = await this.getContext().catch(() => ({}));
       const facts = memory.list();
@@ -313,10 +347,8 @@ class WebAgent extends EventEmitter {
 
       let finalText = '';
       for (let round = 0; round < MAX_ROUNDS; round++) {
-        const before = await this.exec("document.querySelectorAll('.AliceChat-Message').length").catch(() => 0);
         this.emit('status', { text: round ? 'Джарвис продолжает…' : 'Джарвис думает…', icon: 'search' });
-        await this.send(message);
-        const md = await this.readAnswer(before);
+        const md = await this.exchange(message);
         const { text, actions } = parseReply(md);
         finalText = text || finalText;
         const feedback = [];
@@ -332,9 +364,11 @@ class WebAgent extends EventEmitter {
       this.emit('done', { text: finalText || 'Готово.', source });
       return finalText;
     } catch (err) {
+      log(`alice error: ${err.message}`);
       if (this.cancelled) this.emit('cancelled');
       else this.emit('error', err.message || String(err));
       this.fresh = true;
+      this.ready = null; // next question starts from a fresh page
     } finally {
       this.busy = false;
       this.lastActivity = Date.now();
@@ -412,6 +446,12 @@ class WebAgent extends EventEmitter {
       }
       case 'windows':
         return await t.run('windows', { action: 'list' });
+      case 'screen':
+      case 'look':
+        return (await require('./screen').look()).text;
+      case 'click':
+      case 'press':
+        return await require('./screen').click(arg, { settings: this.settingsRef });
       case 'run':
         return await t.run('run_powershell', { command: arg, explanation: 'Джарвис хочет выполнить команду' });
       case 'timer': {
@@ -432,5 +472,18 @@ function slug(s) {
   return String(s || 'panel').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').slice(0, 40);
 }
 function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
+function code(c) { const e = new Error(c); e.code = c; return e; }
+// Small log in %APPDATA%\Jarvis\logs to find out later why a request failed.
+function log(line) {
+  try {
+    const fs = require('fs');
+    const path = require('path');
+    const dir = path.join(app.getPath('userData'), 'logs');
+    fs.mkdirSync(dir, { recursive: true });
+    const f = path.join(dir, 'jarvis.log');
+    try { if (fs.statSync(f).size > 512 * 1024) fs.renameSync(f, f + '.old'); } catch {}
+    fs.appendFileSync(f, `${new Date().toISOString()} ${line}\n`);
+  } catch {}
+}
 
 module.exports = { WebAgent, parseReply, INSTRUCTIONS, REMINDER };

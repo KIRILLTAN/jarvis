@@ -138,7 +138,7 @@
       const prev = this.cfg;
       this.cfg = { ...cfg };
       const needRestart =
-        prev.micDeviceId !== cfg.micDeviceId || prev.language !== cfg.language || prev.wakeEnabled !== cfg.wakeEnabled;
+        prev.micDeviceId !== cfg.micDeviceId || prev.language !== cfg.language || prev.wakeEnabled !== cfg.wakeEnabled || !!prev.english !== !!cfg.english;
       if (needRestart || this.state === 'off') {
         await this.stop();
         if (cfg.wakeEnabled) await this.start().catch((e) => this.emit('error', e.message || String(e)));
@@ -158,6 +158,13 @@
       return this.model;
     }
 
+    async ensureEnglish() {
+      if (this.enModel) return this.enModel;
+      const url = await window.island.voiceModel('en');
+      this.enModel = await Vosk.createModel(url);
+      return this.enModel;
+    }
+
     async start() {
       if (this.stream) return;
       const model = await this.ensureModel();
@@ -175,8 +182,26 @@
       this.ctx = new AudioContext();
       const source = this.ctx.createMediaStreamSource(this.stream);
       this.recognizer = new model.KaldiRecognizer(this.ctx.sampleRate);
+      try { this.recognizer.setWords(true); } catch { /* old vosk-browser */ }
       this.recognizer.on('partialresult', (m) => this.onPartial(m.result.partial || ''));
-      this.recognizer.on('result', (m) => this.onResult(m.result.text || ''));
+      this.recognizer.on('result', (m) => {
+        this.lastRu = { conf: avgConf(m.result.result), at: Date.now() };
+        this.onResult(m.result.text || '');
+      });
+      // English: a second small recogniser listens to the same sound. Its result wins only when it is
+      // clearly surer than the Russian one (measured: ~1.0 on English speech, ≤0.77 on Russian).
+      this.enRec = null;
+      if (this.cfg.english && this.modelLang === 'ru') {
+        try {
+          const en = await this.ensureEnglish();
+          this.enRec = new en.KaldiRecognizer(this.ctx.sampleRate);
+          try { this.enRec.setWords(true); } catch { /* ignore */ }
+          this.enRec.on('result', (m) => {
+            const words = m.result.result || [];
+            if (words.length) this.lastEn = { text: m.result.text || '', conf: avgConf(words), words: words.length, at: Date.now() };
+          });
+        } catch (e) { console.error('english model', e); this.enRec = null; }
+      }
 
       const analyser = this.ctx.createAnalyser();
       analyser.fftSize = 512;
@@ -198,6 +223,7 @@
       node.onaudioprocess = (ev) => {
         if (this.paused) return;
         try { this.recognizer.acceptWaveform(ev.inputBuffer); } catch (err) { console.error('acceptWaveform', err); }
+        if (this.enRec) { try { this.enRec.acceptWaveform(ev.inputBuffer); } catch { /* ignore */ } }
       };
       source.connect(node);
       node.connect(this.ctx.destination);
@@ -211,6 +237,7 @@
       if (this.stream) { this.stream.getTracks().forEach((t) => t.stop()); this.stream = null; }
       if (this.ctx) { await this.ctx.close().catch(() => {}); this.ctx = null; }
       if (this.recognizer) { try { this.recognizer.remove(); } catch { /* ignore */ } this.recognizer = null; }
+      if (this.enRec) { try { this.enRec.remove(); } catch { /* ignore */ } this.enRec = null; }
       this.setState('off');
     }
 
@@ -311,7 +338,23 @@
     command(text) {
       clearInterval(this.awakeTimer);
       this.setState('busy');
-      this.emit('command', text);
+      if (!this.enRec) { this.emit('command', text); return; }
+      const ruConf = this.lastRu && Date.now() - this.lastRu.at < 2000 ? this.lastRu.conf : 0.75;
+      const decide = () => {
+        const en = this.lastEn;
+        this.lastEn = null;
+        if (en && Date.now() - en.at < 3000 && en.conf >= 0.88 && en.conf > ruConf + 0.06) {
+          const t = en.text.replace(/^(hey |ok |okay )?(jarvis|jervis|travis|service)\b[ ,]*/i, '').trim();
+          if (t && !/^(the|a|uh|um|huh|yeah|okay)$/i.test(t)) text = t;
+        }
+        this.emit('command', text);
+      };
+      // The English recogniser usually ends its phrase a moment after the Russian one.
+      if (this.lastEn && Date.now() - this.lastEn.at < 1500) decide();
+      else {
+        try { this.enRec.retrieveFinalResult(); } catch { /* ignore */ }
+        setTimeout(decide, 400);
+      }
     }
 
     // Called when Claude finished (and stopped speaking): back to wake-word mode.
@@ -321,6 +364,11 @@
       if (this.stream) this.setState('sleep');
       else this.setState('off');
     }
+  }
+
+  function avgConf(words) {
+    if (!words || !words.length) return 0;
+    return words.reduce((a, w) => a + (w.conf || 0), 0) / words.length;
   }
 
   // ── Text to speech via Windows voices ──

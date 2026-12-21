@@ -525,8 +525,9 @@
   async function applySettings(s) {
     settings = s;
     window.Sounds.setEnabled(s.sounds !== false);
+    document.documentElement.classList.toggle('lite', !!s.liteActive);
     applyTheme(await api.getTheme());
-    Voice.configure({ micDeviceId: s.micDeviceId, language: s.language, wakeEnabled: s.wakeEnabled, wakeWord: s.wakeWord, speechDefect: !!s.speechDefect, listenWait: Number(s.listenWait) || 4 });
+    Voice.configure({ micDeviceId: s.micDeviceId, language: s.language, wakeEnabled: s.wakeEnabled, wakeWord: s.wakeWord, speechDefect: !!s.speechDefect, listenWait: Number(s.listenWait) || 4, english: s.understandEnglish !== false });
     if (!s.wakeEnabled) micDot.className = 'dot mic-dot';
   }
 
