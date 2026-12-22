@@ -6,22 +6,24 @@ const path = require('path');
 const file = () => path.join(app.getPath('userData'), 'memory.json');
 
 function list() {
-  try {
-    const v = JSON.parse(fs.readFileSync(file(), 'utf8'));
-    return Array.isArray(v) ? v : [];
-  } catch {
-    return [];
+  for (const f of [file(), file() + '.bak']) {
+    try {
+      const v = JSON.parse(fs.readFileSync(f, 'utf8'));
+      if (Array.isArray(v)) return v;
+    } catch { /* none yet, or damaged: try the previous copy */ }
   }
+  return [];
 }
 
 function write(items) {
   fs.mkdirSync(path.dirname(file()), { recursive: true });
-  fs.writeFileSync(file(), JSON.stringify(items.slice(-200), null, 2));
+  require('./settings').writeJson(file(), items.slice(-200));
 }
 
 function add(fact) {
   const items = list();
-  if (!items.includes(fact)) items.push(String(fact).slice(0, 500));
+  fact = String(fact).trim().slice(0, 500);
+  if (fact && !items.includes(fact)) items.push(fact);
   write(items);
 }
 
@@ -31,6 +33,9 @@ function remove(index) {
   write(items);
 }
 
-function clear() { write([]); }
+function clear() {
+  write([]);
+  try { fs.rmSync(file() + '.bak', { force: true }); } catch { /* ignore */ } // forgotten means forgotten
+}
 
 module.exports = { list, add, remove, clear };

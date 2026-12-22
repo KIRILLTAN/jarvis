@@ -217,7 +217,9 @@ async function installLlama(onStatus = () => {}) {
   if (existing) return existing;
   onStatus('Скачиваю движок для локальной модели…');
   const asset = await latestLlamaAsset();
-  const dir = binDir();
+  // Unpacked aside and moved into place whole: an interrupted unpacking must not look installed.
+  const dir = binDir() + '.new';
+  await fsp.rm(dir, { recursive: true, force: true });
   await fsp.mkdir(dir, { recursive: true });
   const zip = path.join(os.tmpdir(), `jarvis-llama-${asset.tag}.zip`);
   const res = await httpsGet(asset.url);
@@ -240,9 +242,10 @@ async function installLlama(onStatus = () => {}) {
   const tar = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe');
   await new Promise((resolve, reject) => execFile(tar, ['-xf', zip, '-C', dir], { windowsHide: true }, (err) => (err ? reject(err) : resolve())));
   fs.rm(zip, { force: true }, () => {});
-  const exe = findServerExe();
-  if (!exe) throw new Error('В архиве движка нет llama-server.exe');
-  return exe;
+  if (!findServerExe(dir)) throw new Error('В архиве движка нет llama-server.exe');
+  await fsp.rm(binDir(), { recursive: true, force: true });
+  await fsp.rename(dir, binDir());
+  return findServerExe();
 }
 
 // ---------- the engine ----------
@@ -272,6 +275,7 @@ class LocalLLM extends EventEmitter {
 
   stop() {
     clearTimeout(this.idleTimer);
+    this.gen = (this.gen || 0) + 1;
     if (this.proc) { try { this.proc.kill(); } catch {} }
     this.proc = null;
     this.procModel = null;
@@ -293,19 +297,21 @@ class LocalLLM extends EventEmitter {
     }
     if (!fs.existsSync(p.file)) throw new Error('Файл модели не найден: ' + p.file);
     const ready = { kind: 'openai', url: `http://127.0.0.1:${PORT}`, model: 'local' };
-    if (this.proc && this.procModel === p.file) {
-      if (this.starting) await this.starting;
-      return ready;
-    }
+    // Still loading (or falling back from the graphics card to the processor): wait for that one.
+    if (this.starting && this.startingFile === p.file) { await this.starting; return ready; }
+    if (this.proc && this.procModel === p.file) return ready;
     this.stop();
-    this.procModel = p.file;
-    this.starting = this.startServer(p.file, onStatus).finally(() => { this.starting = null; });
-    await this.starting;
+    this.startingFile = p.file;
+    const mine = this.startServer(p.file, onStatus).finally(() => { if (this.starting === mine) this.starting = null; });
+    this.starting = mine;
+    await mine;
     return ready;
   }
 
   async startServer(file, onStatus) {
+    const gen = (this.gen = (this.gen || 0) + 1);
     const exe = await installLlama(onStatus);
+    if (gen !== this.gen) throw new Error('Запуск модели отменён');
     const run = (gpu) => new Promise((resolve, reject) => {
       onStatus(gpu ? 'Загружаю модель в видеокарту…' : 'Загружаю модель…');
       const args = ['-m', file, '--host', '127.0.0.1', '--port', String(PORT), '-c', String(CTX), '-ngl', gpu ? '999' : '0', '--no-webui'];
@@ -335,6 +341,7 @@ class LocalLLM extends EventEmitter {
       await run(true);
     } catch (e) {
       if (/--no-webui|unknown argument|invalid argument/i.test(e.message)) throw new Error('Старая версия движка: удали папку ' + binDir());
+      if (gen !== this.gen) throw e; // stopped or replaced by another model meanwhile
       await run(false); // no GPU or not enough video memory: run on the processor
     }
     this.procModel = file;

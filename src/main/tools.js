@@ -29,6 +29,9 @@ function launchRaised(launch, query = '') {
   });
 }
 
+// Typing goes letter by letter: long texts need more than the usual 30 s.
+const typeTimeout = (text) => Math.min(300000, 30000 + String(text).length * 40);
+
 function runHelper(args, timeout = 30000) {
   return new Promise((resolve, reject) => {
     execFile(helperPath(), args, { timeout, windowsHide: true, encoding: 'utf8' }, (err, stdout, stderr) => {
@@ -47,8 +50,12 @@ function runPowerShell(command, timeoutMs = 90000) {
     let out = '';
     let err = '';
     const timer = setTimeout(() => { child.kill(); err += '\n[timeout]'; }, timeoutMs);
-    child.stdout.on('data', (d) => { out += d.toString('utf8'); });
-    child.stderr.on('data', (d) => { err += d.toString('utf8'); });
+    // Decoded as a stream: a Cyrillic letter may be split between two chunks.
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (d) => { out += d; });
+    child.stderr.on('data', (d) => { err += d; });
+    child.on('error', (e) => { clearTimeout(timer); resolve({ code: -1, stdout: '', stderr: e.message }); });
     child.on('close', (code) => {
       clearTimeout(timer);
       const clip = (s) => (s.length > 12000 ? s.slice(0, 12000) + '\n…[обрезано]' : s);
@@ -230,7 +237,7 @@ class ToolRunner {
 
   defs() {
     if (this.settings.get('allowPcControl')) return TOOL_DEFS;
-    const off = new Set(['run_powershell', 'keyboard', 'mouse']);
+    const off = new Set(['run_powershell', 'keyboard', 'mouse', 'ui_click']);
     return TOOL_DEFS.filter((t) => !off.has(t.name));
   }
 
@@ -292,23 +299,36 @@ class ToolRunner {
 
   async t_open({ target }) {
     this.ui.status('Открываю…', 'open');
-    target = String(target || '').trim();
+    target = String(target || '').trim().replace(/^["'«]|["'»]$/g, '');
+    if (!target) throw new Error('Не указано, что открыть');
+    const files = require('./files');
+    const isPath = /^[a-z]:[\\/]/i.test(target);
+    // «youtube.com/feed» without https:// is a site, unless such a file exists.
+    if (!isPath && /^(www\.)?([a-z0-9-]+\.)+(com|ru|org|net|io|gg|tv|me|app|dev|info|su|ua|by|kz|ai|co|edu|gov|uk|de|fr|eu|xyz|site|online|store|shop|wiki)(:\d+)?([/?#]\S*)?$/i.test(target)) target = 'https://' + target;
     // The brain's text can be steered by web pages it read: links that run things need the user's OK.
-    const scheme = (/^([a-z][a-z0-9+.-]*):/i.exec(target) || [])[1];
-    if (scheme && !/^[a-z]$/i.test(scheme) && /^(file|ms-msdt|search-ms|search|ms-officecmd|ms-word|ms-excel|ms-powerpoint|vbscript|javascript|ms-cxh|ms-cxh-full|ms-appinstaller|ms-installer|res|its|mk|hcp|shell)$/i.test(scheme)) {
-      return `Refused: links of type "${scheme}:" are not opened.`;
-    }
-    if (!scheme || /^[a-z]$/i.test(scheme)) {
-      if (/\.(exe|com|bat|cmd|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|hta|msi|msp|scr|pif|jar|reg|cpl|msc|appref-ms|application)$/i.test(target) && (/[\\/]/.test(target))) {
+    const scheme = isPath ? '' : (/^([a-z][a-z0-9+.-]*):/i.exec(target) || [])[1];
+    if (scheme) {
+      if (/^(file|ms-msdt|search-ms|search|ms-officecmd|ms-word|ms-excel|ms-powerpoint|vbscript|javascript|data|ms-cxh|ms-cxh-full|ms-appinstaller|ms-installer|res|its|mk|hcp|shell)$/i.test(scheme)) {
+        return `Refused: links of type "${scheme}:" are not opened.`;
+      }
+      if (!/^(https?|mailto|ms-settings|ms-windows-store|steam|discord|spotify|tg|yandexmusic|com\.epicgames\.launcher|vscode)$/i.test(scheme)) {
+        const ok = await this.ui.confirm({ title: 'Открыть ссылку в программе?', detail: target });
+        if (!ok) return 'The user declined to open this link.';
+      }
+    } else {
+      // A plain name ("Steam", "стим", "Claude") is an installed app: look it up in the Start menu.
+      if (!/[\\/]/.test(target) && !/\.[a-z0-9]{2,4}$/i.test(target) && !files.isKnown(target)) {
+        const apps = require('./apps');
+        const best = await apps.find(target);
+        if (best && best.score >= 60) { await apps.launch(best.app); return `opened app "${best.app.Name}"`; }
+      }
+      // «Документы/план.txt», «Загрузки»: the same human paths as for the file commands. Network paths are refused there.
+      const full = files.resolve(target);
+      if (isPath || fs.existsSync(full)) target = full;
+      if (files.isRunnable(target) && /[\\/]/.test(target)) {
         const ok = await this.ui.confirm({ title: 'Запустить программу?', detail: target });
         if (!ok) return 'The user declined to run this program.';
       }
-    }
-    // A plain name ("Steam", "стим", "Claude") is an installed app: look it up in the Start menu.
-    if (target && !/^[a-z][a-z0-9+.-]*:/i.test(target) && !/[\\/]/.test(target) && !/\.[a-z0-9]{2,4}$/i.test(target)) {
-      const apps = require('./apps');
-      const best = await apps.find(target);
-      if (best && best.score >= 60) { await apps.launch(best.app); return `opened app "${best.app.Name}"`; }
     }
     await launchRaised(async () => {
       if (/^[a-z][a-z0-9+.-]*:/i.test(target) && !/^[a-z]:\\/i.test(target)) {
@@ -329,12 +349,12 @@ class ToolRunner {
     this.ui.status('Нажимаю клавиши…', 'keyboard');
     if (action === 'type') {
       if (!text) throw new Error('text is required');
-      await runHelper(['type', text]);
+      await runHelper(['type', text], typeTimeout(text));
       return 'typed';
     }
     if (!keys || !keys.length) throw new Error('keys is required');
     if (action === 'press') {
-      await runHelper(['key', keys[0], String(hold_ms || 40)], 20000);
+      await runHelper(['key', keys[0], String(Math.max(0, Math.min(10000, Number(hold_ms) || 40)))], 20000);
       return `pressed ${keys[0]}`;
     }
     await runHelper(['seq', ...keys]);
@@ -428,4 +448,4 @@ class ToolRunner {
   }
 }
 
-module.exports = { ToolRunner, runPowerShell, runHelper, launchRaised };
+module.exports = { ToolRunner, runPowerShell, runHelper, launchRaised, typeTimeout };

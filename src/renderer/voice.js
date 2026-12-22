@@ -134,14 +134,41 @@
       return { hit: false, rest: '' };
     }
 
-    async configure(cfg) {
+    // One at a time: two overlapping restarts would leave two microphones open.
+    queue(fn) {
+      this.chain = (this.chain || Promise.resolve()).then(fn, fn);
+      return this.chain;
+    }
+
+    configure(cfg) { return this.queue(() => this.applyConfig(cfg)); }
+
+    // The microphone was unplugged, or the PC woke up: open it again.
+    restart() {
+      return this.queue(async () => {
+        if (!this.cfg.wakeEnabled || this.state === 'awake' || this.state === 'busy') return;
+        await this.stop();
+        await this.start().catch((e) => { this.setState('off'); this.emit('error', e.message || String(e)); });
+      });
+    }
+
+    micLost() {
+      clearTimeout(this.lostTimer);
+      this.lostTimer = setTimeout(async () => {
+        if (!this.stream || this.stream.getAudioTracks().some((t) => t.readyState === 'live')) return;
+        await this.stop();
+        this.emit('timeout'); // the island may be waiting for a command
+        if (this.cfg.wakeEnabled) this.restart();
+      }, 1500);
+    }
+
+    async applyConfig(cfg) {
       const prev = this.cfg;
       this.cfg = { ...cfg };
       const needRestart =
         prev.micDeviceId !== cfg.micDeviceId || prev.language !== cfg.language || prev.wakeEnabled !== cfg.wakeEnabled || !!prev.english !== !!cfg.english;
       if (needRestart || this.state === 'off') {
         await this.stop();
-        if (cfg.wakeEnabled) await this.start().catch((e) => this.emit('error', e.message || String(e)));
+        if (cfg.wakeEnabled) await this.start().catch((e) => { this.setState('off'); this.emit('error', e.message || String(e)); });
       }
     }
 
@@ -178,6 +205,15 @@
         if (deviceId) { // saved mic vanished: fall back to the default one
           this.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
         } else throw e;
+      }
+      for (const t of this.stream.getAudioTracks()) t.onended = () => this.micLost();
+      if (!this.watching && navigator.mediaDevices.addEventListener) {
+        this.watching = true;
+        // A headset plugged in after its loss: try again.
+        navigator.mediaDevices.addEventListener('devicechange', () => {
+          clearTimeout(this.deviceTimer);
+          this.deviceTimer = setTimeout(() => { if (!this.stream && this.cfg.wakeEnabled && this.state === 'off') this.restart(); }, 2000);
+        });
       }
       this.ctx = new AudioContext();
       const source = this.ctx.createMediaStreamSource(this.stream);
@@ -250,8 +286,9 @@
 
     async stop() {
       clearInterval(this.awakeTimer);
+      this.cmdSeq = (this.cmdSeq || 0) + 1;
       if (this.node) { this.node.onaudioprocess = null; this.node.disconnect(); this.node = null; }
-      if (this.stream) { this.stream.getTracks().forEach((t) => t.stop()); this.stream = null; }
+      if (this.stream) { this.stream.getTracks().forEach((t) => { t.onended = null; t.stop(); }); this.stream = null; }
       if (this.ctx) { await this.ctx.close().catch(() => {}); this.ctx = null; }
       if (this.recognizer) { try { this.recognizer.remove(); } catch { /* ignore */ } this.recognizer = null; }
       if (this.enRec) { try { this.enRec.remove(); } catch { /* ignore */ } this.enRec = null; }
@@ -403,9 +440,11 @@
     // Whisper re-reads the recorded command (mixed Russian/English, names of games and apps).
     // If it is slow, fails or hears nothing, the Vosk text is used.
     async whisperCommand(voskText) {
+      const my = (this.cmdSeq = (this.cmdSeq || 0) + 1);
       const from = this.segStart || Math.max(this.speechStart || 0, Date.now() - 10000) - 300;
       this.segStart = 0;
       await new Promise((r) => setTimeout(r, 250)); // the tail of the last word
+      if (my !== this.cmdSeq) return; // cancelled meanwhile
       const wav = this.cutWav(from);
       let text = voskText;
       if (wav) {
@@ -418,12 +457,15 @@
           if (t && t.length >= 2 && (!v || t.length >= v.length * 0.5)) text = t;
         } catch (e) { console.error('whisper', e); }
       }
+      if (my !== this.cmdSeq) return;
+      if (isCancel(text)) { this.giveUp(); return; } // Whisper heard «отмена» where Vosk heard something else
       this.emit('command', text);
     }
 
     // Called when Claude finished (and stopped speaking): back to wake-word mode.
     idle() {
       clearInterval(this.awakeTimer);
+      this.cmdSeq = (this.cmdSeq || 0) + 1; // a command still being recognised is dropped
       if (this.stream && !this.cfg.wakeEnabled) { this.stop(); return; }
       if (this.stream) this.setState('sleep');
       else this.setState('off');
@@ -483,9 +525,9 @@
     clean(text) {
       return text
         .replace(/```[\s\S]*?```/g, ' ')
+        .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
         .replace(/https?:\/\/\S+/g, '')
         .replace(/[*_#`>|~]/g, '')
-        .replace(/\[(.*?)\]\(.*?\)/g, '$1')
         // no emoji, stickers, pictographs or decorative symbols in speech
         .replace(/[\p{Extended_Pictographic}\p{Emoji_Modifier}\u{1F1E6}-\u{1F1FF}\u{FE0F}\u{200D}\u{20E3}]/gu, ' ')
         .replace(/[•→←↑↓★☆✓✔✗✘▶◀►◄]/g, ' ')

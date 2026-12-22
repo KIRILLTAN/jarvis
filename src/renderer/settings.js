@@ -413,7 +413,11 @@
     else if (r.available) {
       b.textContent = `Обновить до ${r.latest}`;
       b.classList.add('primary');
-      b.onclick = () => api.installUpdate();
+      b.onclick = async () => {
+        b.textContent = 'Обновляю…';
+        const ok = await api.installUpdate().catch(() => false);
+        if (!ok) b.textContent = 'Не вышло. Скачай JarvisSetup.exe с GitHub';
+      };
     } else b.textContent = 'Последняя версия ✓';
   };
   $('#quit').onclick = () => api.quit();
@@ -424,6 +428,7 @@
     if (!el) return;
     if (s.speechEngine === 'vosk') { el.textContent = ''; return; }
     const st = await api.whisperStatus();
+    el.className = 'hint';
     if (st.status === 'downloading') el.textContent = `Скачиваю модель распознавания: ${Math.round((st.progress || 0) * 100)} %`;
     else if (st.status === 'error') { el.className = 'hint bad'; el.textContent = 'Не удалось скачать модель: ' + st.error; }
     else el.textContent = '';

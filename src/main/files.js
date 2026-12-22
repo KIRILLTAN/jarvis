@@ -8,27 +8,28 @@ const os = require('os');
 const path = require('path');
 
 const KNOWN = [
-  [/^(рабоч\S* стол\S*|desktop|стол)$/i, () => app.getPath('desktop')],
-  [/^(документ\S*|мои документы|documents)$/i, () => app.getPath('documents')],
-  [/^(загрузк\S*|скачанн\S*|downloads)$/i, () => app.getPath('downloads')],
-  [/^(изображени\S*|картинк\S*|фото\S*|pictures)$/i, () => app.getPath('pictures')],
-  [/^(музык\S*|music)$/i, () => app.getPath('music')],
-  [/^(видео\S*|videos)$/i, () => app.getPath('videos')],
-  [/^(скриншот\S*|снимки экрана|screenshots)$/i, () => path.join(app.getPath('pictures'), 'Screenshots')],
-  [/^(домашн\S* папк\S*|home|пользовател\S*)$/i, () => os.homedir()],
-  [/^(заметк\S*|notes)$/i, () => notesDir()],
+  [/^(рабоч[а-яё]* стол[а-яё]*|desktop|стол)$/i, () => app.getPath('desktop')],
+  [/^(документ[а-яё]*|мои документы|documents)$/i, () => app.getPath('documents')],
+  [/^(загрузк[а-яё]*|скачанн[а-яё]*|downloads)$/i, () => app.getPath('downloads')],
+  [/^(изображени[а-яё]*|картинк[а-яё]*|фото[а-яё]*|pictures)$/i, () => app.getPath('pictures')],
+  [/^(музык[а-яё]*|music)$/i, () => app.getPath('music')],
+  [/^(видео[а-яё]*|videos)$/i, () => app.getPath('videos')],
+  [/^(скриншот[а-яё]*|снимки экрана|screenshots)$/i, () => path.join(app.getPath('pictures'), 'Screenshots')],
+  [/^(домашн[а-яё]* папк[а-яё]*|home|пользовател[а-яё]*)$/i, () => os.homedir()],
+  [/^(заметк[а-яё]*|notes)$/i, () => notesDir()],
 ];
 
 function notesDir() { return path.join(app.getPath('documents'), 'Джарвис'); }
 
 // Words like «на рабочем столе», «в документах» at the start or end of a spoken location.
+// The preposition is required: «создай файл документация» is a name, not a place.
 const PLACE_WORDS = [
-  [/(^|\s)(на|в|во)?\s*рабоч\S* стол\S*/i, 'desktop'],
-  [/(^|\s)(в|во)?\s*(мои\S* )?документ\S*/i, 'documents'],
-  [/(^|\s)(в|во)?\s*загрузк\S*/i, 'downloads'],
-  [/(^|\s)(в|во)?\s*(изображени\S*|картинк\S*)/i, 'pictures'],
-  [/(^|\s)(в|во)?\s*музык\S*/i, 'music'],
-  [/(^|\s)(в|во)?\s*видео\S*/i, 'videos'],
+  [/(^|\s)(на |в )?рабоч[а-яё]* стол[а-яё]*(?=\s|$)/i, 'desktop'],
+  [/(^|\s)(в|во|из) (папк[а-яё]* )?(мои[а-яё]* )?документ(ы|ах|ов)(?=\s|$)/i, 'documents'],
+  [/(^|\s)(в|во|из) (папк[а-яё]* )?загруз(ки|ках|ок|ку)(?=\s|$)/i, 'downloads'],
+  [/(^|\s)(в|во|из) (папк[а-яё]* )?(изображени(я|ях|й)|картин(ки|ках|ок))(?=\s|$)/i, 'pictures'],
+  [/(^|\s)(в|во|из) (папк[а-яё]* )?музык(у|е|и)(?=\s|$)/i, 'music'],
+  [/(^|\s)(в|во|из) (папк[а-яё]* )?видео(?=\s|$)/i, 'videos'],
 ];
 
 // Finds a known folder mentioned in a spoken phrase. Returns { dir, rest } or null.
@@ -45,8 +46,11 @@ function resolve(p, { defaultDir } = {}) {
   let s = String(p || '').trim().replace(/^["'«]|["'»]$/g, '').replace(/^~(?=[\\/]|$)/, os.homedir());
   s = s.replace(/%([A-Z_]+)%/gi, (m, v) => process.env[v] || m);
   if (!s) throw new Error('Не указан путь');
-  if (path.isAbsolute(s)) return path.normalize(s);
-  const parts = s.split(/[\\/]+/).filter(Boolean);
+  // Network addresses: just touching \\server sends it the Windows login, and \\?\ hides system folders.
+  if (/^[\\/]{2}/.test(s)) throw new Error('Сетевые папки я не трогаю');
+  if (path.isAbsolute(s)) return path.normalize(s.slice(0, 2) + s.slice(2).replace(/[<>:"|?*]/g, ''));
+  const parts = s.replace(/[<>:"|?*]/g, '').split(/[\\/]+/).filter(Boolean);
+  if (!parts.length) throw new Error('Не указан путь');
   for (const [re, fn] of KNOWN) {
     if (re.test(parts[0])) return path.join(fn(), ...parts.slice(1));
   }
@@ -60,15 +64,55 @@ function guard(p, write) {
     .filter(Boolean).map((d) => path.resolve(d).toLowerCase());
   if (write && sys.some((d) => full === d || full.startsWith(d + path.sep))) throw new Error('Системные папки Windows я не трогаю');
   const users = path.resolve(path.dirname(os.homedir())).toLowerCase();
-  if (write && full.startsWith(users + path.sep) && !full.startsWith(path.resolve(os.homedir()).toLowerCase())) throw new Error('Это папка другого пользователя');
+  const home = path.resolve(os.homedir()).toLowerCase();
+  if (write && full.startsWith(users + path.sep) && full !== home && !full.startsWith(home + path.sep)) throw new Error('Это папка другого пользователя');
+  // Text written here could start by itself later (Startup folder, shell profiles) or break programs.
+  if (write && (/[\\/]appdata([\\/]|$)(?!local[\\/]temp[\\/])/.test(full) || /[\\/](windows)?powershell[\\/][^\\/]*profile\.ps1$/.test(full) || /[\\/]\.(ssh|aws|gnupg|kube)([\\/]|$)/.test(full))) throw new Error('В служебные папки программ я не пишу');
   if (write && path.parse(full).root === full) throw new Error('Не буду писать в корень диска');
 }
 
-// "покупки" -> "покупки.txt"; keeps any extension that is already there.
-function withExt(p, ext = '.txt') { return path.extname(p) ? p : p + ext; }
+// Moving, renaming or deleting the desktop, the documents folder or the whole profile is never what was meant.
+function guardWhole(p) {
+  const full = path.resolve(p).toLowerCase();
+  const keep = ['desktop', 'documents', 'downloads', 'pictures', 'music', 'videos', 'appData', 'userData'].map((k) => { try { return app.getPath(k); } catch { return null; } });
+  for (const d of [os.homedir(), ...keep]) {
+    if (!d) continue;
+    const k = path.resolve(d).toLowerCase();
+    if (k === full || k.startsWith(full + path.sep)) throw new Error('Это основная папка, её я не трогаю');
+  }
+}
+
+// "покупки" -> "покупки.txt"; keeps a real extension that is already there («версия 2.0» has none).
+const hasExt = (p) => /\.([a-zа-яё][a-zа-яё0-9_-]{0,11}|7z|3mf|3gp)$/i.test(p);
+function withExt(p, ext = '.txt') { return hasExt(p) ? p : p + ext; }
+
+// Formats that are not plain text: text saved under these names would be an unreadable file.
+const BINARY = /\.(docx?|docm|rtf|odt|pdf|xlsx?|xlsm|ods|pptx?|odp|png|jpe?g|gif|webp|bmp|ico|psd|mp3|wav|ogg|flac|mp4|avi|mkv|mov|zip|rar|7z|exe|dll|msi|stl|3mf|step|blend)$/i;
+const xmlEsc = (s) => String(s).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+// A real Word document: paragraphs, «# headings», «- lists» and **bold** from the text.
+function docx(text) {
+  const Zip = require('adm-zip');
+  const runs = (s, bold, size) => s.split(/(\*\*[^*]+\*\*)/).filter(Boolean).map((r) => {
+    const b = bold || /^\*\*[^*]+\*\*$/.test(r);
+    const pr = (b ? '<w:b/>' : '') + (size ? `<w:sz w:val="${size}"/>` : '');
+    return `<w:r>${pr ? `<w:rPr>${pr}</w:rPr>` : ''}<w:t xml:space="preserve">${xmlEsc(r.replace(/^\*\*|\*\*$/g, ''))}</w:t></w:r>`;
+  }).join('');
+  const body = String(text).split(/\r?\n/).map((l) => {
+    const h = l.match(/^(#{1,4})\s+(.*)$/);
+    if (h) return `<w:p>${runs(h[2], true, [36, 30, 26, 24][h[1].length - 1])}</w:p>`;
+    return `<w:p>${runs(l.replace(/^\s*[-*]\s+/, '• '))}</w:p>`;
+  }).join('');
+  const z = new Zip();
+  const head = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n';
+  z.addFile('[Content_Types].xml', Buffer.from(`${head}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`));
+  z.addFile('_rels/.rels', Buffer.from(`${head}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`));
+  z.addFile('word/document.xml', Buffer.from(`${head}<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${body}</w:body></w:document>`));
+  return z.toBuffer();
+}
 
 // Files that would run code when opened: never opened silently, only shown in Explorer.
-const RUNNABLE = /\.(exe|bat|cmd|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|py|pyw|msi|msp|lnk|scr|com|jar|hta|reg|cpl|application|appref-ms)$/i;
+const RUNNABLE = /\.(exe|bat|cmd|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|py|pyw|msi|msp|lnk|scr|com|jar|hta|reg|cpl|application|appref-ms|url|pif|msc|chm|scf|settingcontent-ms|xll|xlam|docm|xlsm|pptm|iso|img|vhdx?|library-ms|search-ms|inf|gadget|website)$/i;
 const isRunnable = (p) => RUNNABLE.test(p);
 
 // Opens a document, or just shows a program/script in Explorer.
@@ -93,15 +137,24 @@ function freeName(p) {
 const pretty = (p) => {
   const home = os.homedir();
   const map = [[app.getPath('desktop'), 'Рабочий стол'], [app.getPath('documents'), 'Документы'], [app.getPath('downloads'), 'Загрузки'], [app.getPath('pictures'), 'Изображения'], [home, 'Домашняя папка']];
-  for (const [d, n] of map) if (p.toLowerCase().startsWith(d.toLowerCase())) return n + p.slice(d.length).replace(/\\/g, ' › ');
+  for (const [d, n] of map) if ((p + path.sep).toLowerCase().startsWith(d.toLowerCase() + path.sep)) return n + p.slice(d.length).replace(/\\/g, ' › ');
   return p;
 };
 
 async function createFile(p, content = '', { open = false, ext = '.txt' } = {}) {
   let full = withExt(resolve(p), ext);
+  // What can't be written as text gets the closest format that can.
+  if (/\.(doc|docm|rtf|odt|pdf)$/i.test(full)) full = full.replace(/\.[^.]+$/, '.docx');
+  else if (/\.(xlsx?|xlsm|ods)$/i.test(full)) full = full.replace(/\.[^.]+$/, '.csv');
+  else if (BINARY.test(full) && !/\.docx$/i.test(full)) throw new Error(`Файлы ${path.extname(full)} я создавать не умею, только текст, таблицы и документы Word`);
   guard(full, true);
   await fsp.mkdir(path.dirname(full), { recursive: true });
   full = freeName(full);
+  if (/\.docx$/i.test(full)) {
+    await fsp.writeFile(full, docx(content));
+    if (open) await openSafe(full).catch(() => {});
+    return full;
+  }
   // Text files get a BOM so Notepad and Excel open Cyrillic correctly.
   const bom = /\.(txt|csv|md|log)$/i.test(full) ? '\ufeff' : '';
   await fsp.writeFile(full, bom + String(content).replace(/\r?\n/g, '\r\n'), 'utf8');
@@ -111,6 +164,7 @@ async function createFile(p, content = '', { open = false, ext = '.txt' } = {}) 
 
 async function appendFile(p, content, { ext = '.txt' } = {}) {
   const full = withExt(resolve(p), ext);
+  if (BINARY.test(full)) throw new Error(`Дописывать в файлы ${path.extname(full)} я не умею, только в текстовые`);
   guard(full, true);
   await fsp.mkdir(path.dirname(full), { recursive: true });
   const exists = fs.existsSync(full);
@@ -148,8 +202,9 @@ async function readFile(p, max = 6000) {
   if (st.isDirectory()) return { path: full, dir: true, text: (await list(full)).map((e) => (e.dir ? `📁 ${e.name}` : e.name)).join('\n') };
   if (st.size > 20 * 1024 * 1024) throw new Error('Файл слишком большой, чтобы прочитать его вслух');
   const buf = await fsp.readFile(full);
-  if (buf.subarray(0, 4000).includes(0)) throw new Error('Это не текстовый файл');
-  let text = buf.toString('utf8').replace(/^\ufeff/, '');
+  const utf16 = buf[0] === 0xff && buf[1] === 0xfe; // «Юникод» in older Notepad
+  if (!utf16 && buf.subarray(0, 4000).includes(0)) throw new Error('Это не текстовый файл');
+  let text = buf.toString(utf16 ? 'utf16le' : 'utf8').replace(/^\ufeff/, '');
   if (text.includes('\ufffd')) text = new TextDecoder('windows-1251').decode(buf); // old Russian text files
   return { path: full, text: text.length > max ? text.slice(0, max) + '\n…[дальше обрезано]' : text, size: st.size };
 }
@@ -179,9 +234,9 @@ async function find(query, { limit = 20, dirs } = {}) {
       const full = path.join(dir, d.name);
       const name = d.name.toLowerCase().replace(/ё/g, 'е');
       if (words.every((w) => name.includes(w))) {
-        let score = name === q || path.parse(name).name === q ? 100 : name.startsWith(q) ? 80 : 60;
-        score -= depth * 3;
-        out.push({ path: full, name: d.name, dir: d.isDirectory(), score });
+        // match: how well the name fits (100 exact, 80 starts with, 60 contains); nearer folders come first.
+        const match = name === q || path.parse(name).name === q ? 100 : name.startsWith(q) ? 80 : 60;
+        out.push({ path: full, name: d.name, dir: d.isDirectory(), match, score: match - depth * 3 });
       }
       if (d.isDirectory()) await walk(full, depth + 1);
     }
@@ -194,10 +249,11 @@ async function find(query, { limit = 20, dirs } = {}) {
 async function rename(p, newName) {
   const full = resolve(p);
   guard(full, true);
+  guardWhole(full);
   if (!fs.existsSync(full)) throw new Error('Такого файла нет');
-  const clean = String(newName).trim().replace(/[<>:"/\\|?*]/g, '');
+  const clean = String(newName).trim().replace(/[<>:"/\\|?*]/g, '').replace(/[. ]+$/, '');
   if (!clean) throw new Error('Пустое имя');
-  const target = freeName(path.join(path.dirname(full), path.extname(clean) || (await fsp.stat(full)).isDirectory() ? clean : clean + path.extname(full)));
+  const target = freeName(path.join(path.dirname(full), hasExt(clean) || (await fsp.stat(full)).isDirectory() ? clean : clean + path.extname(full)));
   await fsp.rename(full, target);
   return target;
 }
@@ -207,6 +263,8 @@ async function move(p, toDir) {
   const dest = resolve(toDir);
   guard(full, true);
   guard(dest, true);
+  guardWhole(full);
+  if (!fs.existsSync(full)) throw new Error('Такого файла нет');
   await fsp.mkdir(dest, { recursive: true });
   const target = freeName(path.join(dest, path.basename(full)));
   await fsp.rename(full, target).catch(async (e) => {
@@ -220,6 +278,7 @@ async function move(p, toDir) {
 async function trash(p) {
   const full = resolve(p);
   guard(full, true);
+  guardWhole(full);
   if (!fs.existsSync(full)) throw new Error('Такого файла нет');
   await shell.trashItem(full); // Recycle Bin, can be restored
   return full;
@@ -243,4 +302,4 @@ async function run({ action, path: p, content, to, name, query, open }) {
   }
 }
 
-module.exports = { openSafe, isRunnable, resolve, placeIn, createFile, appendFile, makeDir, readFile, list, find, rename, move, trash, run, pretty, notesDir, freeName };
+module.exports = { openSafe, isRunnable, resolve, placeIn, createFile, appendFile, makeDir, readFile, list, find, rename, move, trash, run, pretty, notesDir, freeName, isKnown: (s) => KNOWN.some(([re]) => re.test(String(s).trim())) };

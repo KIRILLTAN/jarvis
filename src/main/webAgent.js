@@ -100,8 +100,9 @@ const EXTRACT = `(() => {
     .map((c) => c.querySelector('.MessageBubble') || c);
   const md = bubbles.map((b) => toMd(b)).join('\\n').split('\\n').filter((l) => !/^\\s*(Ответ|Отвечаю) в режиме интеллекта|^\\s*(Думаю|Ищу|Формирую ответ)/.test(l)).join('\\n').replace(/\\n{3,}/g, '\\n\\n').trim();
   const text = last.textContent;
+  const generating = !!document.querySelector('[aria-label*="Остановить"], [class*="StopButton"]');
   const done = /Хороший ответ|Плохой ответ/.test(text) || !!last.querySelector('[aria-label*="Хороший"], [aria-label*="Копировать"]');
-  return { count: msgs.length, md: isUser ? '' : md, done: !isUser && done, captcha, isUser };
+  return { count: msgs.length, md: isUser ? '' : md, done: !isUser && done, captcha, isUser, generating };
 })()`;
 
 function parseReply(md) {
@@ -109,11 +110,12 @@ function parseReply(md) {
   const speech = [];
   const actions = [];
   let panel = null;
+  const body = (p) => trimFence(p.body.join('\n').trim(), p.kind !== 'panel');
   for (const raw of lines) {
     const line = raw.replace(/^\s*[-*]\s+(?=@@)/, '').replace(/^\*\*(@@.*?)\*\*$/, '$1').trim();
-    if (/^```/.test(line)) continue;
+    if (!panel && /^```/.test(line)) continue; // inside a block the code fences are part of the text
     if (panel) {
-      if (/^@@\s*end\b/i.test(line)) { actions.push({ cmd: panel.kind, title: panel.title, markdown: panel.body.join('\n').trim() }); panel = null; }
+      if (/^@@\s*end\b/i.test(line)) { actions.push({ cmd: panel.kind, title: panel.title, markdown: body(panel) }); panel = null; }
       else panel.body.push(raw);
       continue;
     }
@@ -130,9 +132,17 @@ function parseReply(md) {
     }
     speech.push(raw);
   }
-  if (panel) actions.push({ cmd: panel.kind, title: panel.title, markdown: panel.body.join('\n').trim(), partial: true });
+  if (panel) actions.push({ cmd: panel.kind, title: panel.title, markdown: body(panel), partial: true });
   const text = speech.join('\n').replace(/\n{2,}/g, '\n').replace(/[#*`|]/g, '').trim();
   return { text, actions };
+}
+
+// A whole file wrapped in one ``` block loses the wrapping; a lone unpaired fence is dropped too.
+function trimFence(text, isFile) {
+  const fences = (text.match(/^\s*```/gm) || []).length;
+  if (fences % 2) return text.replace(/^```[^\n]*\n?/, '');
+  if (isFile && fences === 2) { const m = text.match(/^```[^\n]*\n([\s\S]*?)\n?```$/); if (m) return m[1]; }
+  return text;
 }
 
 class WebAgent extends EventEmitter {
@@ -149,6 +159,27 @@ class WebAgent extends EventEmitter {
     this.fresh = true;
     this.homeLoaded = false;
     this.unloadTimer = null;
+    this.seq = 0;
+  }
+
+  // Waits for `p`, but gives up at once when the user cancels.
+  async until(p) {
+    let over = false;
+    const watch = (async () => {
+      while (!over) { if (this.cancelled) throw new Error('aborted'); await sleep(100); }
+    })();
+    try { return await Promise.race([p, watch]); } finally { over = true; }
+  }
+
+  // Lets the previous question go and takes the floor. False: an even newer question came, or the user pressed stop.
+  async takeTurn() {
+    const my = ++this.seq;
+    if (this.busy) this.stopRun();
+    while (this.busy) await sleep(50);
+    if (my !== this.seq) return false;
+    this.busy = true;
+    this.cancelled = false;
+    return true;
   }
 
   // Frees the hidden page's memory when nobody has used it for a while.
@@ -184,9 +215,24 @@ class WebAgent extends EventEmitter {
       autoHideMenuBar: true,
       webPreferences: { partition: 'persist:alice', contextIsolation: true, backgroundThrottling: false },
     });
+    const w = this.win;
     this.win.webContents.setUserAgent(UA);
     // A web page: no microphone, camera, location, notifications or pop-up windows.
-    this.win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    // Only when the user has opened this window: Yandex sign-in may use a pop-up, other links go to the browser.
+    this.win.webContents.setWindowOpenHandler(({ url }) => {
+      if (!w.isVisible() || !/^https:/i.test(url)) return { action: 'deny' };
+      if (/^https:\/\/([a-z0-9-]+\.)*(passport|id|login|oauth|sso)\.(yandex|ya)\.[a-z.]+\//i.test(url)) {
+        return { action: 'allow', overrideBrowserWindowOptions: { autoHideMenuBar: true, webPreferences: { partition: 'persist:alice', contextIsolation: true, nodeIntegration: false } } };
+      }
+      require('electron').shell.openExternal(url);
+      return { action: 'deny' };
+    });
+    // The page crashed: drop it, the next question opens a new one.
+    this.win.webContents.on('render-process-gone', (_e, d) => {
+      log(`alice page gone: ${d.reason}`);
+      if (this.win === w) { this.win = null; this.ready = null; this.homeLoaded = false; this.fresh = true; }
+      if (!w.isDestroyed()) w.destroy();
+    });
     if (!this.blocking) {
       this.win.webContents.session.setPermissionRequestHandler((_wc, _p, cb) => cb(false));
       this.win.webContents.session.setPermissionCheckHandler(() => false);
@@ -196,7 +242,6 @@ class WebAgent extends EventEmitter {
     this.win.webContents.setAudioMuted(true);
     // Closing the Alice window only hides it, except when the app itself is quitting
     // (otherwise the hidden window would keep a zombie process alive and block the next launch).
-    const w = this.win;
     w.on('close', (e) => { if (!app.isQuitting) { e.preventDefault(); w.hide(); } });
     this.ready = null;
     return this.win;
@@ -204,7 +249,7 @@ class WebAgent extends EventEmitter {
 
   show() {
     const w = this.window();
-    if (!this.ready) this.load();
+    if (!this.ready) this.load().catch(() => {}); // offline: the window itself shows it
     w.show();
     w.focus();
   }
@@ -215,11 +260,16 @@ class WebAgent extends EventEmitter {
     this.scheduleUnload();
     this.ready = (async () => {
       await w.loadURL(url).catch(() => {});
-      for (let i = 0; i < 60; i++) {
-        const ok = await this.exec("!!document.querySelector('textarea.AliceInput-Textarea')").catch(() => false);
-        if (ok) return true;
-        const cap = await this.exec('/captcha/i.test(location.href)').catch(() => false);
-        if (cap) { this.emit('status', { text: 'Нужно подтвердить, что ты не робот, — открыл окно', icon: 'tool' }); w.show(); }
+      let captchaSince = 0;
+      for (let i = 0; i < 60 && !w.isDestroyed(); i++) {
+        const ok = await this.exec("!!document.querySelector('textarea.AliceInput-Textarea')", w).catch(() => false);
+        if (ok) { if (captchaSince) w.hide(); return true; }
+        const cap = await this.exec('/captcha/i.test(location.href)', w).catch(() => false);
+        if (cap && this.busy) {
+          if (!captchaSince) { captchaSince = Date.now(); this.askCaptcha(w); }
+          if (Date.now() - captchaSince > 5 * 60000) throw new Error('Яндекс просит подтвердить, что ты не робот. Открой окно Алисы в меню у часов и пройди проверку, сэр.');
+          i = 0; // a person needs time
+        }
         await sleep(500);
       }
       throw new Error('Джарвис не может подключиться к интернету. Проверь связь.');
@@ -227,8 +277,19 @@ class WebAgent extends EventEmitter {
     return this.ready;
   }
 
-  exec(code) {
-    return this.window().webContents.executeJavaScript(code, true);
+  // Shown once: showing it again and again would steal the keyboard focus.
+  askCaptcha(w) {
+    this.emit('status', { text: 'Подтверди в открывшемся окне, что ты не робот', icon: 'tool' });
+    w.show();
+  }
+
+  // Runs code in the page. A frozen page never answers, so it is given 15 seconds.
+  exec(js, w = this.window()) {
+    let t;
+    return Promise.race([
+      w.webContents.executeJavaScript(js, true),
+      new Promise((_r, j) => { t = setTimeout(() => j(new Error('страница Алисы не отвечает')), 15000); }),
+    ]).finally(() => clearTimeout(t));
   }
 
   reset() {
@@ -237,8 +298,15 @@ class WebAgent extends EventEmitter {
     this.emit('reset');
   }
 
+  // The user pressed stop: also forgets a question that is still waiting for its turn.
   cancel() {
+    this.seq++;
+    this.stopRun();
+  }
+
+  stopRun() {
     this.cancelled = true;
+    if (!this.win || this.win.isDestroyed()) return; // don't open the page just to stop it
     this.exec("(() => { const b = document.querySelector('[aria-label*=\"Остановить\"], [class*=\"StopButton\"]'); if (b) b.click(); })()").catch(() => {});
   }
 
@@ -272,14 +340,22 @@ class WebAgent extends EventEmitter {
     this.lastEmitted = '';
     let stableSince = Date.now();
     let sentSeen = false;
-    const start = Date.now();
+    let start = Date.now();
+    let nullSince = 0;
+    let captchaSince = 0;
     for (;;) {
       if (this.cancelled) throw new Error('aborted');
       await sleep(300);
       const r = await this.exec(EXTRACT).catch(() => null);
       const waited = Date.now() - start;
-      if (!r) { if (waited > 20000) throw code('NO_START'); continue; }
-      if (r.captcha) { this.window().show(); this.emit('status', { text: 'Подтверди капчу в открывшемся окне', icon: 'tool' }); continue; }
+      if (!r) { nullSince = nullSince || Date.now(); if (Date.now() - nullSince > 20000) throw code('NO_START'); continue; }
+      nullSince = 0;
+      if (r.captcha) {
+        if (!captchaSince) { captchaSince = Date.now(); this.askCaptcha(this.window()); }
+        if (Date.now() - captchaSince > 5 * 60000) throw new Error('Яндекс просит подтвердить, что ты не робот. Попробуй ещё раз, сэр.');
+        continue;
+      }
+      if (captchaSince) { captchaSince = 0; this.window().hide(); start = stableSince = Date.now(); continue; } // the clock starts again
       if (r.count > prevCount) sentSeen = true;
       const started = r.count > prevCount && !r.isUser;
       if (!started || !r.md) {
@@ -296,7 +372,7 @@ class WebAgent extends EventEmitter {
         if (text && text !== this.lastEmitted) { this.lastEmitted = text; this.emit('text', { text }); }
       }
       const stableFor = Date.now() - stableSince;
-      if ((r.done && stableFor > 600) || stableFor > 4000) return lastMd;
+      if ((r.done && stableFor > 600) || stableFor > (r.generating ? 20000 : 4000)) return lastMd; // long pauses happen while she searches
       if (waited > 150000) return lastMd;
     }
   }
@@ -316,25 +392,23 @@ class WebAgent extends EventEmitter {
         }
         log(`alice ${e.code}, reloading and retrying`);
         this.emit('status', { text: 'Переподключаюсь…', icon: 'search' });
-        await this.load(URL_HOME);
+        await this.until(this.load(URL_HOME));
         if (!message.startsWith(INSTRUCTIONS)) message = `${INSTRUCTIONS}\n\n${message}`;
       }
     }
   }
 
   async ask(userText, { source = 'text' } = {}) {
-    if (this.busy) { this.cancel(); while (this.busy) await sleep(50); }
-    this.busy = true;
-    this.cancelled = false;
+    if (!(await this.takeTurn())) return '';
     try {
       this.emit('status', { text: 'Джарвис думает…', icon: 'think' });
       if (Date.now() - this.lastActivity > IDLE_RESET_MS) this.fresh = true;
       if (this.fresh && this.homeLoaded && this.ready) {
-        await this.ready.catch(() => this.load(URL_HOME)); // preloaded and still empty
+        await this.until(this.ready.catch(() => this.load(URL_HOME))); // preloaded and still empty
       } else if (this.fresh || !this.ready) {
-        await this.load(URL_HOME);
+        await this.until(this.load(URL_HOME));
       } else {
-        await this.ready.catch(() => this.load(URL_HOME));
+        await this.until(this.ready.catch(() => this.load(URL_HOME)));
       }
       const ctx = await this.getContext().catch(() => ({}));
       const facts = memory.list();
@@ -368,7 +442,7 @@ class WebAgent extends EventEmitter {
       this.emit('done', { text: finalText || 'Готово.', source });
       return finalText;
     } catch (err) {
-      log(`alice error: ${err.message}`);
+      if (!this.cancelled) log(`alice error: ${err.message}`);
       if (this.cancelled) this.emit('cancelled');
       else this.emit('error', err.message || String(err));
       this.fresh = true;
@@ -394,19 +468,15 @@ class WebAgent extends EventEmitter {
         return '';
       case 'open':
       case 'app':
-        await t.run('open', { target: arg.replace(/^<|>$/g, '') });
-        return '';
+        return problem(await t.run('open', { target: arg.replace(/^<|>$/g, '') }));
       case 'keys': {
         const m = arg.match(/^(\S+)(?:\s+(\d+))?$/);
         const parts = arg.split(/\s*,\s*|\s+(?=\D)/).filter(Boolean);
-        if (m && m[2]) await t.run('keyboard', { action: 'press', keys: [m[1]], hold_ms: Number(m[2]) });
-        else if (parts.length > 1) await t.run('keyboard', { action: 'sequence', keys: parts });
-        else await t.run('keyboard', { action: 'press', keys: [arg] });
-        return '';
+        return problem(await t.run('keyboard', m && m[2] ? { action: 'press', keys: [m[1]], hold_ms: Number(m[2]) }
+          : parts.length > 1 ? { action: 'sequence', keys: parts } : { action: 'press', keys: [arg] }));
       }
       case 'type':
-        await t.run('keyboard', { action: 'type', text: arg });
-        return '';
+        return problem(await t.run('keyboard', { action: 'type', text: arg }));
       case 'focus':
         await t.run('windows', { action: 'focus', query: arg });
         return '';
@@ -415,7 +485,8 @@ class WebAgent extends EventEmitter {
       case 'append': {
         const files = require('./files');
         if (!a.title) return 'Ошибка: не указан путь файла';
-        const content = (a.markdown || '').replace(/^```[^\n]*\n?|\n?```$/g, '');
+        if (a.partial) return 'Файл не сохранён: ответ оборвался до строки @@end. Пришли его ещё раз целиком, короче.';
+        const content = a.markdown || '';
         const f = a.cmd === 'append' ? await files.appendFile(a.title, content) : await files.createFile(a.title, content);
         // Documents open so you can see them; code and scripts are only shown in Explorer.
         if (a.cmd === 'file') { if (/\.(txt|md|csv|docx|html?|json|log|xml)$/i.test(f)) files.openSafe(f).catch(() => {}); else require('electron').shell.showItemInFolder(f); }
@@ -472,6 +543,8 @@ class WebAgent extends EventEmitter {
   }
 }
 
+// Refusals and failures go back to the brain, so it doesn't claim the thing was done.
+function problem(r) { return typeof r === 'string' && /^(Refused|The user declined|PC control)/.test(r) ? r : ''; }
 function slug(s) {
   return String(s || 'panel').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').slice(0, 40);
 }
@@ -490,4 +563,4 @@ function log(line) {
   } catch {}
 }
 
-module.exports = { WebAgent, parseReply, INSTRUCTIONS, REMINDER };
+module.exports = { WebAgent, parseReply, INSTRUCTIONS, REMINDER, log };

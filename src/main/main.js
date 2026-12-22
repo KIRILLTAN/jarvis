@@ -7,7 +7,7 @@ const path = require('path');
 const { pathToFileURL } = require('url');
 const { Settings } = require('./settings');
 const { Agent } = require('./agent');
-const { WebAgent } = require('./webAgent');
+const { WebAgent, log: logLine } = require('./webAgent');
 const { LocalAgent } = require('./localAgent');
 const localLLM = require('./localLLM');
 
@@ -23,6 +23,7 @@ const whisper = require('./whisper');
 const neuralVoice = require('./neuralVoice');
 const updater = require('./updater');
 const memory = require('./memory');
+const { Timers } = require('./timers');
 
 app.setAppUserModelId('com.kirilltan.jarvis');
 // Tests can run next to the installed Jarvis with their own profile.
@@ -41,6 +42,10 @@ if (process.env.ISLAND_USERDATA) app.setPath('userData', process.env.ISLAND_USER
     }
   } catch (e) { console.error('migrate', e); }
 })();
+
+// A stray error (a dropped connection, a helper killed by an antivirus) must not close Jarvis: log it and go on.
+process.on('uncaughtException', (e) => { console.error('uncaught', e); logLine(`uncaught: ${(e && e.stack) || e}`); });
+process.on('unhandledRejection', (e) => { console.error('unhandled', e); logLine(`unhandled: ${(e && e.stack) || e}`); });
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -67,6 +72,26 @@ let tools;
 let printer;
 let pendingConfirms = new Map();
 let confirmSeq = 0;
+let askSeq = 0; // the latest question; answers to older ones are not shown
+const timers = new Timers();
+
+// Nobody will answer these any more (stop pressed, a new question): the waiting command must not hang.
+function dropConfirms() {
+  for (const resolve of pendingConfirms.values()) resolve(false);
+  pendingConfirms.clear();
+  send('agent:event', { type: 'confirm-drop' });
+}
+
+function cancelAll() {
+  askSeq++;
+  for (const a of [claudeAgent, webAgent, localAgent]) if (a.busy) a.cancel();
+  dropConfirms();
+}
+
+// Our own windows only ever show our own pages.
+function lockNavigation(win) {
+  win.webContents.on('will-navigate', (e, url) => { if (!String(url || e.url).startsWith('app://bundle/')) e.preventDefault(); });
+}
 
 function targetDisplay() {
   const id = settings.get('displayId');
@@ -123,6 +148,19 @@ function createIsland() {
   island.setAlwaysOnTop(true, 'screen-saver');
   island.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   island.setIgnoreMouseEvents(true, { forward: true });
+  lockNavigation(island);
+  // If the page crashes (graphics driver reset, no memory), bring it back instead of leaving a dead island.
+  let crashes = 0;
+  island.webContents.on('render-process-gone', (_e, d) => {
+    logLine(`island gone: ${d.reason}`);
+    if (app.isQuitting || d.reason === 'clean-exit' || ++crashes > 5) return;
+    dropConfirms();
+    setTimeout(() => { if (!island.isDestroyed()) island.webContents.reload(); }, 1000);
+  });
+  let timersLoaded = false;
+  island.webContents.on('did-finish-load', () => {
+    if (!timersLoaded) { timersLoaded = true; setTimeout(() => { for (const t of timers.load()) showTimer(t); }, 1500); } else for (const t of timers.items) showTimer(t);
+  });
   island.loadURL('app://bundle/src/renderer/island.html');
   island.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:/i.test(url)) shell.openExternal(url);
@@ -161,6 +199,7 @@ function openSettings(section) {
       nodeIntegration: false,
     },
   });
+  lockNavigation(settingsWin);
   settingsWin.loadURL('app://bundle/src/renderer/settings.html' + (section ? `#${section}` : ''));
   settingsWin.once('ready-to-show', () => settingsWin.show());
   settingsWin.webContents.setWindowOpenHandler(({ url }) => {
@@ -169,8 +208,13 @@ function openSettings(section) {
   });
 }
 
+let hotkeysNow = '';
+const hotkeyId = () => `${settings.get('hotkey')}|${settings.get('hideHotkey')}`;
+const showTimer = (t) => send('island:notify', { kind: 'timer-set', silent: true, end: t.end, text: t.text });
+
 function registerHotkey() {
   globalShortcut.unregisterAll();
+  hotkeysNow = hotkeyId();
   const key = settings.get('hotkey');
   const hideKey = settings.get('hideHotkey');
   const failed = [];
@@ -235,9 +279,10 @@ function setupAgent() {
         send('agent:event', { type: 'confirm', id, title, detail });
       }),
       timer: (seconds, message) => {
-        send('island:notify', { kind: 'timer-set', text: `Таймер: ${formatDuration(seconds)}`, seconds });
-        setTimeout(() => send('island:notify', { kind: 'timer', text: message, speak: true }), seconds * 1000);
+        const t = timers.add(seconds, message);
+        send('island:notify', { kind: 'timer-set', text: `Таймер: ${formatDuration(Math.round((t.end - Date.now()) / 1000))}`, end: t.end });
       },
+      clearTimers: () => { const n = timers.clear(); send('island:notify', { kind: 'timers-clear', silent: true }); return n; },
     },
   });
   const getContext = async () => {
@@ -256,7 +301,11 @@ function setupAgent() {
   localAgent.settingsRef = settings;
   for (const a of [claudeAgent, webAgent, localAgent]) {
     for (const ev of ['status', 'delta', 'text', 'done', 'error', 'cancelled', 'new-step', 'reset']) {
-      a.on(ev, (data) => send('agent:event', { type: ev, ...(typeof data === 'string' ? { text: data } : data || {}) }));
+      a.on(ev, (data) => {
+        // After stop or a new question the old run may still say something: the island has moved on already.
+        if (a.cancelled && ev !== 'reset') return;
+        send('agent:event', { type: ev, ...(typeof data === 'string' ? { text: data } : data || {}) });
+      });
     }
   }
 }
@@ -266,8 +315,8 @@ function englishToLocal(text) {
   const t = String(text).trim().toLowerCase().replace(/^(please |hey |ok |okay )+/, '').replace(/ please$/, '');
   if (!/^[a-z0-9 ,.'?!-]+$/.test(t)) return text;
   const map = [
-    [/^(open|launch|start|run) (.+)$/, 'открой $2'],
-    [/^(close|quit|exit|kill) (.+)$/, 'закрой $2'],
+    [/^(open|launch|start|run) (?!(a|an|the|my) (timer|alarm|countdown|reminder))(?:the |my |up )?(.+)$/, 'открой $4'],
+    [/^(close|quit|exit|kill) (?:the |my )?(.+)$/, 'закрой $2'],
     [/^(volume up|louder|turn (it )?up( the volume)?)$/, 'громче'],
     [/^(volume down|quieter|turn (it )?down( the volume)?)$/, 'тише'],
     [/^(mute|silence)$/, 'выключи звук'],
@@ -336,6 +385,7 @@ async function watchBattery() {
 function formatDuration(s) {
   const m = Math.floor(s / 60);
   const sec = s % 60;
+  if (m >= 1440) return `${Math.floor(m / 1440)} дн ${Math.floor((m % 1440) / 60)} ч`;
   if (m >= 60) return `${Math.floor(m / 60)} ч ${m % 60} мин`;
   if (m) return sec ? `${m} мин ${sec} с` : `${m} мин`;
   return `${sec} с`;
@@ -359,11 +409,15 @@ function setupIpc() {
       recentHeard.splice(15);
       text = applySpeechFixes(text);
     }
+    cancelAll(); // the previous question is no longer wanted
+    const my = askSeq;
+    const old = () => my !== askSeq; // stopped, or replaced by a newer question meanwhile
     // Spoken in English: the quick commands understand the Russian verbs, so map the common ones.
     const local = englishToLocal(text);
     // Time, battery, volume, music, timers, files, notes, the 3D printer…: answered right here.
     try {
       const r = await skills.handle(local, { ui: tools.ui, printer, settings });
+      if (old()) return;
       if (r) {
         if (r.panel) send('panel:show', { id: `skill-${r.skill}`, icon: '✨', size: 'normal', ...r.panel });
         if (r.openSettings) setTimeout(() => openSettings(r.openSettings), 900);
@@ -374,6 +428,7 @@ function setupIpc() {
     // "открой стим" and the like: launch the installed app right away, no need to ask the brain.
     try {
       const name = await apps.openFromCommand(local, { loose: !!settings.get('speechDefect') });
+      if (old()) return;
       if (name) { send('agent:event', { type: 'done', text: `Открываю ${name}, сэр.`, source }); return; }
     } catch (e) { console.error('apps', e); }
     // "сколько памяти занято": read it right here, no need to ask the brain how to check.
@@ -381,14 +436,16 @@ function setupIpc() {
       try {
         send('agent:event', { type: 'status', text: 'Смотрю загрузку ПК…', icon: 'tool' });
         const { text: say, markdown } = sysinfo.describe(await sysinfo.read());
+        if (old()) return;
         send('panel:show', { id: 'sysinfo', icon: '📊', title: 'Загрузка ПК', size: 'normal', markdown });
         send('agent:event', { type: 'done', text: say, source });
         return;
       } catch (e) { console.error('sysinfo', e); }
     }
-    agent().ask(text, { source });
+    if (old()) return;
+    agent().ask(text, { source }).catch((e) => { logLine(`ask: ${e.stack || e}`); send('agent:event', { type: 'error', text: e.message }); });
   });
-  ipcMain.on('agent:cancel', () => agent().cancel());
+  ipcMain.on('agent:cancel', cancelAll);
   ipcMain.on('alice:show', () => webAgent.show());
   ipcMain.on('agent:warmup', () => { const a = agent(); if (a === webAgent || a === localAgent) a.preload(); });
   // Local models: search the PC, pick a file, test.
@@ -582,7 +639,7 @@ async function downloadNeuralVoice(manual) {
 }
 
 function applySideEffects() {
-  registerHotkey();
+  if (hotkeysNow !== hotkeyId()) registerHotkey();
   if (app.isPackaged) app.setLoginItemSettings({ openAtLogin: !!settings.get('autostart') });
   if (island) island.setBounds(islandBounds());
   send('theme', themePayload());
@@ -615,6 +672,12 @@ app.whenReady().then(() => {
     }
   });
   systemPreferences.on?.('accent-color-changed', () => send('theme', themePayload()));
+  timers.on('ring', (t) => {
+    const at = new Date(t.end).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+    send('island:notify', { kind: 'timer', text: t.late ? `Пропущено в ${at}. ${t.text}` : t.text, speak: true });
+  });
+  // After sleep the microphone stream is often dead and timers may be due.
+  powerMonitor.on('resume', () => { timers.check(); setTimeout(() => send('island:command', { type: 'voice-restart' }), 2500); });
   screen.on('display-metrics-changed', () => island && island.setBounds(islandBounds()));
   screen.on('display-added', () => island && island.setBounds(islandBounds()));
   screen.on('display-removed', () => island && island.setBounds(islandBounds()));
@@ -746,5 +809,5 @@ app.on('second-instance', () => {
     setTimeout(() => send('island:command', { type: 'open-input' }), 900);
   }
 });
-app.on('will-quit', () => { globalShortcut.unregisterAll(); llm.stop(); whisper.stop(); });
+app.on('will-quit', () => { globalShortcut.unregisterAll(); llm.stop(); whisper.stop(); neuralVoice.stop(); });
 app.on('window-all-closed', (e) => e.preventDefault());

@@ -97,12 +97,17 @@ async function installEngine(onProgress) {
   if (!asset) throw new Error('не нашёл сборку whisper.cpp для Windows');
   const zip = path.join(os.tmpdir(), `jarvis-whisper-${Date.now()}.zip`);
   await save(await httpsGet(asset.browser_download_url), zip, onProgress);
-  const bin = path.join(dir(), 'bin');
+  // Unpacked aside and moved into place whole: an interrupted unpacking must not look installed.
+  const final = path.join(dir(), 'bin');
+  const bin = path.join(dir(), 'bin.new');
+  await fsp.rm(bin, { recursive: true, force: true });
   await fsp.mkdir(bin, { recursive: true });
   const tar = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe');
   await new Promise((resolve, reject) => execFile(tar, ['-xf', zip, '-C', bin], { windowsHide: true }, (e) => (e ? reject(e) : resolve())));
   fs.rm(zip, { force: true }, () => {});
-  if (!findExe()) throw new Error('в архиве нет whisper-server.exe');
+  if (!findExe(bin)) throw new Error('в архиве нет whisper-server.exe');
+  await fsp.rm(final, { recursive: true, force: true });
+  await fsp.rename(bin, final);
 }
 
 async function installModel(name, onProgress) {

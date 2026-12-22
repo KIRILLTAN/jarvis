@@ -19,6 +19,7 @@ function newer(a, b) {
 async function check() {
   const res = await fetch(`https://api.github.com/repos/${REPO}/releases/latest`, {
     headers: { 'User-Agent': 'Jarvis-Updater', Accept: 'application/vnd.github+json' },
+    signal: AbortSignal.timeout(20000),
   });
   if (!res.ok) throw new Error(`GitHub: HTTP ${res.status}`);
   const rel = await res.json();
@@ -37,7 +38,9 @@ function canSelfUpdate() {
 function install() {
   if (!canSelfUpdate()) return false;
   spawn(launcherPath(), ['--update', '--wait', String(process.pid)], { detached: true, stdio: 'ignore' }).unref();
-  setTimeout(() => app.exit(0), 300);
+  // A normal quit stops the speech and model helpers too; app.exit alone would leave them running.
+  setTimeout(() => app.quit(), 300);
+  setTimeout(() => app.exit(0), 5000);
   return true;
 }
 

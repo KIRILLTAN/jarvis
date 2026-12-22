@@ -114,6 +114,6 @@ function prodModules() {
   const zip = path.join(dist, `Jarvis-v${pkg.version}-win-x64.zip`);
   rm(zip);
   // Windows 10+ ships bsdtar, which writes zip archives quickly.
-  execFileSync('tar.exe', ['-a', '-c', '-f', zip, '-C', build, ...fs.readdirSync(build)], { stdio: 'inherit' });
+  execFileSync(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe'), ['-a', '-c', '-f', zip, '-C', build, ...fs.readdirSync(build)], { stdio: 'inherit' });
   console.log('done:', zip, (fs.statSync(zip).size / 1048576).toFixed(1) + ' MB');
 })().catch((e) => { console.error(e); process.exit(1); });

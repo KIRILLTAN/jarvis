@@ -1,4 +1,4 @@
-// Claude Island native helper: keyboard / mouse / window control for Windows.
+// Jarvis native helper: keyboard / mouse / window control for Windows.
 // Compiled with the .NET Framework csc.exe (C# 5), no dependencies.
 // Usage:
 //   wininput key <combo> [holdMs]        e.g. key ctrl+shift+esc | key w 1500
@@ -133,6 +133,7 @@ static class WinInput
     {
         foreach (char ch in text)
         {
+            if (ch == '\r') continue;
             if (ch == '\n') { PressCombo("enter", 20); continue; }
             INPUT d = new INPUT(); d.type = INPUT_KEYBOARD; d.U.ki.wScan = ch; d.U.ki.dwFlags = KEYEVENTF_UNICODE;
             INPUT u = new INPUT(); u.type = INPUT_KEYBOARD; u.U.ki.wScan = ch; u.U.ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
@@ -181,12 +182,15 @@ static class WinInput
         return "{\"title\":\"" + Esc(sb.ToString()) + "\",\"process\":\"" + Esc(proc) + "\",\"pid\":" + pid + "}";
     }
 
+    [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int attr, out int value, int size);
     static List<IntPtr> VisibleWindows()
     {
         List<IntPtr> list = new List<IntPtr>();
         EnumWindows(delegate (IntPtr h, IntPtr l)
         {
             if (!IsWindowVisible(h)) return true;
+            int cloaked = 0; // sleeping Store apps and windows of other desktops are "visible" but not on screen
+            try { if (DwmGetWindowAttribute(h, 14, out cloaked, 4) == 0 && cloaked != 0) return true; } catch { }
             StringBuilder sb = new StringBuilder(256);
             if (GetWindowText(h, sb, 256) > 0) list.Add(h);
             return true;
@@ -448,8 +452,8 @@ static class WinInput
         string n = name.ToLowerInvariant().Trim();
         if (n == q) return 100;
         if (n.StartsWith(q)) return 80;
-        if (n.Contains(q)) return 60;
-        if (q.Contains(n) && n.Length >= 3) return 40;
+        if (n.Contains(q) && (q.Length >= 4 || Array.IndexOf(System.Text.RegularExpressions.Regex.Split(n, @"[^\p{L}\p{N}]+"), q) >= 0)) return 60; // "ок" is not "блок"
+        if (q.Contains(n) && n.Length >= 3 && n.Length >= q.Length * 0.6) return 40;
         return 0;
     }
 
@@ -469,7 +473,19 @@ static class WinInput
         try
         {
             object pat;
-            if (best.El.TryGetCurrentPattern(InvokePattern.Pattern, out pat)) { ((InvokePattern)pat).Invoke(); how = "invoke"; }
+            if (best.El.TryGetCurrentPattern(InvokePattern.Pattern, out pat))
+            {
+                // Invoke returns only when a dialog opened by the button is closed. Don't wait for that:
+                // a timeout would look like a failure and the button would be pressed twice.
+                Exception err = null;
+                InvokePattern inv = (InvokePattern)pat;
+                Thread t = new Thread(delegate () { try { inv.Invoke(); } catch (Exception e) { err = e; } });
+                t.IsBackground = true;
+                t.Start();
+                t.Join(2500);
+                if (err != null) throw err;
+                how = "invoke";
+            }
             else if (best.El.TryGetCurrentPattern(SelectionItemPattern.Pattern, out pat)) { ((SelectionItemPattern)pat).Select(); how = "select"; }
             else if (best.El.TryGetCurrentPattern(TogglePattern.Pattern, out pat)) { ((TogglePattern)pat).Toggle(); how = "toggle"; }
             else if (best.El.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out pat)) { ((ExpandCollapsePattern)pat).Expand(); how = "expand"; }

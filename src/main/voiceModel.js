@@ -67,20 +67,34 @@ function isReady(lang) {
 }
 
 async function download(url, dest, onProgress) {
-  const res = await fetch(url);
+  const ctrl = new AbortController();
+  let stall = setTimeout(() => ctrl.abort(), 30000); // a dead connection must not hang forever
+  const res = await fetch(url, { signal: ctrl.signal }).catch((e) => { clearTimeout(stall); throw new Error('не удалось скачать модель распознавания, проверь интернет', { cause: e }); });
+  clearTimeout(stall);
   if (!res.ok) throw new Error(`HTTP ${res.status} при загрузке модели`);
   const total = Number(res.headers.get('content-length')) || 0;
   const out = fs.createWriteStream(dest);
+  const broken = new Promise((_r, j) => out.on('error', j));
+  broken.catch(() => {});
   let done = 0;
   const reader = res.body.getReader();
-  for (;;) {
-    const { done: end, value } = await reader.read();
-    if (end) break;
-    done += value.length;
-    if (!out.write(Buffer.from(value))) await new Promise((r) => out.once('drain', r));
-    if (total) onProgress(done / total);
+  try {
+    for (;;) {
+      stall = setTimeout(() => ctrl.abort(), 30000);
+      let chunk;
+      try { chunk = await reader.read(); } finally { clearTimeout(stall); }
+      if (chunk.done) break;
+      done += chunk.value.length;
+      if (!out.write(Buffer.from(chunk.value))) await Promise.race([new Promise((r) => out.once('drain', r)), broken]);
+      if (total) onProgress(done / total);
+    }
+    await Promise.race([new Promise((r) => out.end(r)), broken]);
+  } catch (e) {
+    ctrl.abort();
+    out.destroy();
+    throw e.name === 'AbortError' ? new Error('загрузка модели остановилась, проверь интернет') : e;
   }
-  await new Promise((r, j) => out.end((e) => (e ? j(e) : r())));
+  if (total && done !== total) throw new Error('модель скачалась не полностью');
 }
 
 async function ensure(lang, onProgress = () => {}) {

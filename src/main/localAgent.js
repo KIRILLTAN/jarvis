@@ -35,19 +35,17 @@ class LocalAgent extends WebAgent {
     this.emit('reset');
   }
 
-  cancel() {
+  stopRun() {
     this.cancelled = true;
     if (this.ctrl) this.ctrl.abort();
   }
 
   async ask(userText, { source = 'text' } = {}) {
-    if (this.busy) { this.cancel(); while (this.busy) await new Promise((r) => setTimeout(r, 50)); }
-    this.busy = true;
-    this.cancelled = false;
+    if (!(await this.takeTurn())) return '';
     try {
       this.emit('status', { text: 'Джарвис думает…', icon: 'think' });
       if (Date.now() - this.lastActivity > IDLE_RESET_MS) this.history = [];
-      const target = await this.llm.ensure(this.settings.get('localModel'), (t) => this.emit('status', { text: t, icon: 'tool' }));
+      const target = await this.until(this.llm.ensure(this.settings.get('localModel'), (t) => this.emit('status', { text: t, icon: 'tool' })));
       const ctx = await this.getContext().catch(() => ({}));
       const facts = memory.list();
       const context = [
@@ -90,7 +88,7 @@ class LocalAgent extends WebAgent {
       this.emit('done', { text: finalText || 'Готово.', source });
       return finalText;
     } catch (err) {
-      if (this.cancelled || err.name === 'AbortError') this.emit('cancelled');
+      if (this.cancelled) this.emit('cancelled');
       else this.emit('error', friendly(err));
       // A failed turn leaves a dangling user message: drop it.
       while (this.history.length && this.history[this.history.length - 1].role === 'user') this.history.pop();

@@ -22,14 +22,19 @@ function ocr() {
   });
 }
 
-// The island itself may have focus (you typed the question): look at the window under it instead.
+// The island itself may have focus (you typed the question): the window under it is the one meant.
+async function userWindow() {
+  const a = JSON.parse(await runHelper(['active'], 3000));
+  if (!SELF.test(a.process)) return { w: a, front: true };
+  const list = JSON.parse(await runHelper(['windows'], 4000));
+  const w = list.find((x) => !SELF.test(x.process) && x.title && !/^(Program Manager|Пуск|Start)$/i.test(x.title));
+  return w ? { w, front: false } : { w: a, front: true };
+}
+
 async function bringUserWindow() {
   try {
-    const a = JSON.parse(await runHelper(['active'], 3000));
-    if (!SELF.test(a.process)) return a;
-    const list = JSON.parse(await runHelper(['windows'], 4000));
-    const w = list.find((x) => !SELF.test(x.process) && x.title && !/^(Program Manager|Пуск|Start)$/i.test(x.title));
-    if (!w) return a;
+    const { w, front } = await userWindow();
+    if (front) return w;
     await runHelper(['focus', w.process], 3000);
     await new Promise((r) => setTimeout(r, 350));
     return w;
@@ -65,8 +70,8 @@ function score(name, q) {
   const n = name.toLowerCase().trim();
   if (n === q) return 100;
   if (n.startsWith(q)) return 80;
-  if (n.includes(q)) return 60;
-  if (q.includes(n) && n.length >= 3) return 40;
+  if (n.includes(q) && (q.length >= 4 || n.split(/[^\p{L}\p{N}]+/u).includes(q))) return 60; // «ок» is not «блок»
+  if (q.includes(n) && n.length >= 3 && n.length >= q.length * 0.6) return 40;
   return 0;
 }
 
@@ -79,7 +84,9 @@ async function click(target, { settings } = {}) {
   if (num) {
     const it = last.items[Number(num[1]) - 1];
     if (!it || Date.now() - last.at > 5 * 60 * 1000) throw new Error('Сначала посмотри на экран через @@screen');
-    if (it.via === 'uia') {
+    await bringUserWindow();
+    // Several «Открыть» on screen: by name the wrong one could be pressed, so go by position.
+    if (it.via === 'uia' && last.items.filter((x) => x.name === it.name).length === 1) {
       try { const r = JSON.parse(await runHelper(['uiaclick', it.name], 12000)); return `Нажал «${r.pressed}»`; } catch {}
     }
     await runHelper(['click', String(it.x), String(it.y)], 5000);
@@ -104,4 +111,4 @@ async function click(target, { settings } = {}) {
   return `Нажал на «${best.text}»`;
 }
 
-module.exports = { look, click, ocr };
+module.exports = { look, click, ocr, userWindow };

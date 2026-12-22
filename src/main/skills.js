@@ -4,7 +4,7 @@ const { app, clipboard, desktopCapturer, screen, shell } = require('electron');
 const { spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');
-const { runPowerShell, runHelper, launchRaised } = require('./tools');
+const { runPowerShell, runHelper, launchRaised, typeTimeout = () => 60000 } = require('./tools');
 const files = require('./files');
 
 // ── Russian number words, as the recogniser writes them ("громкость пятьдесят") ──
@@ -32,15 +32,22 @@ function wordsToDigits(text) {
   let part = 0;
   let inNum = false;
   const flush = () => { if (inNum) out.push(String(total + part)); total = 0; part = 0; inNum = false; };
-  for (const w of String(text).split(/\s+/)) {
+  const words = String(text).split(/\s+/);
+  for (const [i, w] of words.entries()) {
+    // Whisper writes digits itself: «2 тысячи», «3 тысячи 500».
+    if (/^\d+([.,]\d+)?$/.test(w)) {
+      const next = (words[i + 1] || '').toLowerCase();
+      if (Object.hasOwn(MULT, next)) { flush(); part = parseFloat(w.replace(',', '.')); inNum = true; continue; }
+      if (inNum && total && !part && /^\d{1,3}$/.test(w)) { part = +w; continue; }
+    }
     const k = w.toLowerCase().replace(/ё/g, 'е');
-    if (k in NUM || k in EXTRA) {
-      const v = k in NUM ? NUM[k] : EXTRA[k];
+    if (Object.hasOwn(NUM, k) || Object.hasOwn(EXTRA, k)) {
+      const v = Object.hasOwn(NUM, k) ? NUM[k] : EXTRA[k];
       // "два три" are two numbers; "двадцать три" is one.
       if (inNum && part && !(part % 10 === 0 && v < 10 && part % 100 !== 0) && !(part % 100 === 0 && v < 100)) flush();
       part += v;
       inNum = true;
-    } else if (k in MULT) {
+    } else if (Object.hasOwn(MULT, k)) {
       total += (part || 1) * MULT[k];
       part = 0;
       inNum = true;
@@ -155,11 +162,12 @@ async function screenshot() {
 // ── closing an app by spoken name ──
 async function closeApp(name) {
   const apps = require('./apps');
+  const names = [...new Set([name, apps.alias(name)])]; // «браузер» is Chrome here too
   const list = JSON.parse(await runHelper(['windows']));
   let best = null;
   for (const w of list) {
     if (/^(jarvis|electron|explorer|textinputhost|applicationframehost|shellexperiencehost)$/i.test(w.process)) continue;
-    const s = Math.max(apps.score(name, w.process), apps.score(name, w.title) - 6);
+    const s = Math.max(...names.map((n) => Math.max(apps.score(n, w.process), apps.score(n, w.title) - 6)));
     if (s >= 66 && (!best || s > best.s)) best = { w, s };
   }
   if (!best) return null;
@@ -221,21 +229,54 @@ const placeWord = (where) => ({ 'Рабочий стол': 'на рабочем 
 
 async function bestFile(query) {
   const found = await files.find(query, { limit: 8 });
-  return { found, best: found[0] && found[0].score >= 60 ? found[0] : null };
+  return { found, best: found[0] || null, exact: found.filter((o) => o.match === 100) }; // exact: the full name, with or without the extension
 }
 
 // Next time for "в семь утра" / "в 18 30".
-function nextClock(h, m, period) {
+// day: 0 any nearest, 1 tomorrow, 2 the day after. morning: «разбуди в 7» never means 19:00.
+function nextClock(h, m, period, day = 0, morning = false) {
   const now = new Date();
   if (period === 'утра' && h === 12) h = 0;
   if ((period === 'вечера' || period === 'дня') && h < 12) h += 12;
-  if (period === 'ночи' && h === 12) h = 0;
+  if (period === 'ночи') h = h === 12 ? 0 : h >= 9 && h < 12 ? h + 12 : h; // «11 ночи» is 23:00
+  if (day) { const d = new Date(now); d.setDate(d.getDate() + day); d.setHours(h, m, 0, 0); return d; }
   const cands = [];
   for (const add of [0, 1]) {
     const d = new Date(now); d.setDate(d.getDate() + add); d.setHours(h, m, 0, 0); cands.push(d);
-    if (!period && h < 12) { const e = new Date(d); e.setHours(h + 12); cands.push(e); }
+    if (!period && h < 12 && !(morning && h >= 4)) { const e = new Date(d); e.setHours(h + 12); cands.push(e); }
   }
   return cands.filter((d) => d > now).sort((a, b) => a - b)[0];
+}
+
+// «1 час 30 минут», «2 с половиной часа», «полчаса» (numbers already as digits) -> seconds, or null.
+const UNIT_RE = /(?:(\d+(?:[.,]\d+)?)\s*)?(секунд[а-я]*|минут[а-я]*|час(?:а|ов|ик|ика)?(?![а-я])|полчаса|полминуты)/g;
+function duration(t) {
+  const s = t.replace(/(\d+) с половиной/g, '$1.5').replace(/(^|\s)час с половиной/g, '$11.5 часа').replace(/минуту с половиной/g, '1.5 минуты')
+    .replace(/четверть часа/g, '15 минут').replace(/(^|\s)пар[уа] /g, '$12 ');
+  let sec = 0;
+  let found = false;
+  const rest = s.replace(UNIT_RE, (_m, n, unit) => {
+    found = true;
+    if (unit === 'полчаса') sec += 1800;
+    else if (unit === 'полминуты') sec += 30;
+    else sec += (n ? parseFloat(n.replace(',', '.')) : 1) * (/^сек/.test(unit) ? 1 : /^мин/.test(unit) ? 60 : 3600);
+    return ' ';
+  });
+  return found && sec > 0 ? { sec: Math.round(sec), rest } : null;
+}
+function sayDuration(sec) {
+  const d = Math.floor(sec / 86400); const h = Math.floor((sec % 86400) / 3600); const m = Math.floor((sec % 3600) / 60); const s = sec % 60;
+  return [d && `${d} дн`, h && `${h} ч`, m && `${m} мин`, s && `${s} с`].filter(Boolean).join(' ');
+}
+
+// The words after the command exactly as said or typed: with capitals, commas and «ё».
+function asSaid(ctx, re, fallback) {
+  const raw = String((ctx && ctx.raw) || '')
+    .replace(/^\s*(джарвис|jarvis)[\s,]*/i, '')
+    .replace(/^\s*(а|ну|эй|слушай|скажи|подскажи|пожалуйста)[\s,]+/i, '');
+  const m = raw.match(new RegExp(re.source, 'i'));
+  const tail = m ? raw.slice(m[0].length).replace(/^[\s:,—-]+/, '').trim() : '';
+  return tail || fallback;
 }
 
 // ── the skills ──
@@ -261,7 +302,7 @@ const SKILLS = [
           '- «Громкость 40», «громче», «тише», «выключи звук»',
           '- «Пауза», «следующий трек», «предыдущий трек»',
           '- «Который час?», «какое сегодня число?»',
-          '- «Таймер на 10 минут», «напомни через полчаса»',
+          '- «Таймер на 1 час 30 минут», «напомни через полчаса …», «отмени таймер»',
           '- «Сделай скриншот», «сверни все окна», «заблокируй компьютер»',
           '- «Яркость 70» (на ноутбуке), «выключи компьютер», «отмени выключение»',
           '- «Как там печать?», «поставь печать на паузу» (3D-принтер)',
@@ -288,30 +329,42 @@ const SKILLS = [
     },
   },
   {
+    name: 'timer-cancel',
+    re: /^(отмени|убери|выключи|останови|сбрось|удали) (все |мой |мои )?(таймер|будильник|напоминани)[а-я]*$/,
+    run: (_t, ctx) => {
+      if (!ctx.ui.clearTimers) return null;
+      const n = ctx.ui.clearTimers();
+      return { say: n ? (n === 1 ? 'Отменил, сэр.' : `Отменил все, их было ${n}, сэр.`) : 'Сейчас ничего не запущено, сэр.' };
+    },
+  },
+  {
     name: 'alarm',
     digits: true,
     re: /(будильник|разбуди|напомни|напоминание)( [^ ]+)*? (в|на) \d{1,2}([: .]\d{1,2})?( (утра|вечера|дня|ночи|часов|часа|час))?/,
     run: async (t, ctx) => {
       if (/через/.test(t)) return null; // "через 10 минут" is a timer
-      const m = t.match(/ (?:в|на) (\d{1,2})(?:[: .](\d{1,2}))?(?: (утра|вечера|дня|ночи))?/);
+      const m = t.match(/ (?:в|на) (\d{1,2})(?:[: .](\d{1,2}))?(?: (?:часов|часа|час))?(?: (утра|вечера|дня|ночи))?(?= |$)/);
       if (!m) return null;
+      if (/^\s*(минут|секунд|процент)/.test(t.slice(m.index + m[0].length))) return null; // «на 10 минут» is a timer
+      if (/(понедельник|вторник|сред[ау]|четверг|пятниц|суббот|воскресен|каждый|каждое|по будням|числа|январ|феврал|март|апрел| ма[яй]( |$)|июн|июл|август|сентябр|октябр|ноябр|декабр)/.test(t)) return null; // other days: for the brain
       const h = +m[1];
       const min = m[2] ? +m[2] : 0;
       if (h > 23 || min > 59) return null;
       if (/^(будильник|поставь будильник)/.test(t) === false && !/(будильник|разбуди|напомни)/.test(t)) return null;
-      const when = nextClock(h, min, m[3]);
+      const wake = /(будильник|разбуди)/.test(t);
+      const when = nextClock(h, min, m[3], /послезавтра/.test(t) ? 2 : /завтра/.test(t) ? 1 : 0, wake);
       if (!when) return null;
       const seconds = Math.round((when - Date.now()) / 1000);
-      const wake = /(будильник|разбуди)/.test(t);
-      const about = t.replace(m[0], ' ')
+      const about = t.replace(m[0], ' ').replace(/(^|\s)(на )?(послезавтра|завтра|сегодня)(?=\s|$)/g, ' ').trim()
         .replace(/^\s*(поставь|заведи|включи|установи)?\s*(будильник|напоминание|разбуди|напомни)\s*(меня|мне)?/, '')
         .replace(/^\s*(чтобы|что|про|о том что)\s+/, '')
         .replace(/(часов|часа|час)(?=\s|$)/, '')
         .replace(/\s+/g, ' ').trim();
-      const text = wake ? 'Доброе утро, сэр. Пора вставать.' : about ? `Напоминаю: ${about}` : 'Вы просили напомнить, сэр.';
+      const text = wake ? (when.getHours() >= 4 && when.getHours() < 12 ? 'Доброе утро, сэр. Пора вставать.' : 'Сэр, пора вставать.') : about ? `Напоминаю: ${about}` : 'Вы просили напомнить, сэр.';
       ctx.ui.timer(seconds, text);
       const hh = when.getHours();
-      const tomorrow = when.getDate() !== new Date().getDate() ? ' завтра' : '';
+      const mid = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
+      const tomorrow = ['', ' завтра', ' послезавтра'][Math.round((mid(when) - mid(new Date())) / 86400000)] || '';
       return { say: `${wake ? 'Разбужу' : 'Напомню'}${tomorrow} в ${hh}:${pad(when.getMinutes())}, сэр.` };
     },
   },
@@ -361,6 +414,7 @@ const SKILLS = [
     name: 'open-folder',
     re: /^(открой|покажи|зайди в|перейди в) (папку )?(рабочий стол|документы|загрузки|изображения|картинки|фото|музыку|музыка|видео|скриншоты|снимки экрана|заметки|мои заметки|домашнюю папку)$/,
     run: async (t) => {
+      if (t === 'покажи рабочий стол') return null; // that means: minimise the windows
       const name = t.replace(/^(открой|покажи|зайди в|перейди в) (папку )?/, '').replace(/^мои /, '');
       if (name === 'заметки') {
         const f = path.join(files.notesDir(), 'Заметки.txt');
@@ -432,12 +486,12 @@ const SKILLS = [
   {
     name: 'mkfile',
     re: /^(создай|сделай|создать|сделать|заведи) (новый |новую |новое )?(пустой )?(текстов[а-я]* |вордовск[а-я]* |word )?(файл|документ|таблиц[уа]|текстовик)( .+)?$/,
-    run: async (t) => {
+    run: async (t, ctx) => {
       let rest = t.replace(/^(создай|сделай|создать|сделать|заведи) (новый |новую |новое )?(пустой )?(текстов[а-я]* |вордовск[а-я]* |word )?(файл|документ|таблиц[уа]|текстовик)\s*/, '');
       const ext = /(вордовск|word|ворд)/.test(t) ? '.docx' : /таблиц|эксель|excel/.test(t) ? '.csv' : '.txt';
       let content = '';
       const cm = rest.match(/(^|\s)(с текстом|со словами|с надписью)\s+(.+)$/);
-      if (cm) { content = cm[3]; rest = rest.slice(0, cm.index); }
+      if (cm) { content = asSaid(ctx, /^.*?\s(с текстом|со словами|с надписью)(?=[\s:,])/, cm[3]); rest = rest.slice(0, cm.index); }
       const { dir, name, where } = nameAndPlace(rest);
       // "файл с рецептом плова", "документ про космос": the text has to be written, that's for the brain.
       if (/^(с|со|про|о|об|для|где|в котором|на тему|и)(\s|$)/.test(name) || name.split(' ').length > 4) return null;
@@ -448,9 +502,10 @@ const SKILLS = [
   {
     name: 'note',
     re: /^(запиши|запиши в заметки|создай заметку|сделай заметку|добавь заметку|добавь в заметки|заметка|новая заметка|запиши себе)( что)?\s+(.+)$/,
-    run: async (t) => {
-      const text = t.replace(/^(запиши в заметки|запиши себе|запиши|создай заметку|сделай заметку|добавь заметку|добавь в заметки|новая заметка|заметка)( что)?\s+/, '');
+    run: async (t, ctx) => {
+      let text = t.replace(/^(запиши в заметки|запиши себе|запиши|создай заметку|сделай заметку|добавь заметку|добавь в заметки|новая заметка|заметка)( что)?\s+/, '');
       if (text.length < 2 || /(буфер|скопированное|скопировал).* в файл/.test(text) || /^в (файл|документ|таблицу)/.test(text)) return null;
+      text = asSaid(ctx, /^(запиши в заметки|запиши себе|запиши|создай заметку|сделай заметку|добавь заметку|добавь в заметки|новая заметка|заметка)[\s:,]+(что\s+)?/, text);
       const d = new Date();
       const stamp = `${pad(d.getDate())}.${pad(d.getMonth() + 1)}.${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
       await files.appendFile(path.join(files.notesDir(), 'Заметки.txt'), `${stamp} — ${text.charAt(0).toUpperCase() + text.slice(1)}`);
@@ -501,10 +556,12 @@ const SKILLS = [
     re: /^(удали|удалить|убери в корзину|выкинь|отправь в корзину) (файл|папку|документ) (.+)$/,
     run: async (t) => {
       const q = t.replace(/^(удали|удалить|убери в корзину|выкинь|отправь в корзину) (файл|папку|документ)\s+/, '');
-      const { found } = await bestFile(q);
-      const exact = found.filter((o) => o.score >= 80);
-      if (!exact.length) return { say: `Не нашёл «${q}». Скажите точное имя.` };
-      if (exact.length > 1 && exact[0].score === exact[1].score) {
+      const { found, exact } = await bestFile(q);
+      if (!exact.length) {
+        if (!found.length) return { say: `Не нашёл «${q}», сэр.` };
+        return { say: 'Файла точно с таким именем нет, поэтому ничего не удалил. Похожие на экране, скажите полное имя.', panel: { title: `Удалить: ${q}`, markdown: found.map((o) => `- ${o.name} — ${files.pretty(path.dirname(o.path))}`).join('\n') } };
+      }
+      if (exact.length > 1) {
         return { say: 'Нашёл несколько похожих, уточните какой.', panel: { title: `Удалить: ${q}`, markdown: exact.map((o) => `- ${o.name} — ${files.pretty(path.dirname(o.path))}`).join('\n') } };
       }
       await files.trash(exact[0].path);
@@ -516,9 +573,10 @@ const SKILLS = [
     re: /^переименуй (файл|папку|документ) (.+) в (.+)$/,
     run: async (t) => {
       const m = t.match(/^переименуй (файл|папку|документ) (.+) в (.+)$/);
-      const { found } = await bestFile(m[2]);
-      if (!found.length || found[0].score < 80) return { say: `Не нашёл «${m[2]}».` };
-      const full = await files.rename(found[0].path, m[3]);
+      const { exact } = await bestFile(m[2]);
+      if (!exact.length) return { say: `Не нашёл «${m[2]}». Скажите полное имя, сэр.` };
+      if (exact.length > 1) return { say: 'Нашёл несколько файлов с таким именем, уточните какой.', panel: { title: `Переименовать: ${m[2]}`, markdown: exact.map((o) => `- ${o.name} — ${files.pretty(path.dirname(o.path))}`).join('\n') } };
+      const full = await files.rename(exact[0].path, m[3]);
       return { say: `Готово, теперь он называется ${path.basename(full)}.` };
     },
   },
@@ -547,9 +605,10 @@ const SKILLS = [
   {
     name: 'clipboard-write',
     re: /^(скопируй|скопировать) (текст |в буфер )?(.+)$/,
-    run: (t) => {
-      const txt = t.replace(/^(скопируй|скопировать) (текст |в буфер )?/, '');
+    run: (t, ctx) => {
+      let txt = t.replace(/^(скопируй|скопировать) (текст |в буфер )?/, '');
       if (txt.length < 2 || /^(файл|папку|это|выделенное)/.test(txt)) return null;
+      txt = asSaid(ctx, /^(скопируй|скопировать)[\s:,]+(текст[\s:,]+|в буфер[\s:,]+)?/, txt);
       clipboard.writeText(txt);
       return { say: 'Скопировал.' };
     },
@@ -559,14 +618,14 @@ const SKILLS = [
     re: /^(напечатай|введи|набери|впиши|вставь текст) (.+)$/,
     run: async (t, ctx) => {
       if (ctx.settings && !ctx.settings.get('allowPcControl')) return { say: 'Управление ПК выключено в настройках, сэр.' };
-      const txt = t.replace(/^(напечатай|введи|набери|впиши|вставь текст)\s+/, '');
-      await runHelper(['type', txt]);
+      const txt = asSaid(ctx, /^(напечатай|введи|набери|впиши|вставь текст)(?=[\s:,])/, t.replace(/^(напечатай|введи|набери|впиши|вставь текст)\s+/, ''));
+      await runHelper(['type', txt], typeTimeout(txt));
       return { say: '' };
     },
   },
   {
     name: 'time',
-    re: /(который (сейчас )?час|сколько (сейчас )?(времени|время)|время сейчас|скажи время|подскажи время)/,
+    re: /^((который|какой) (сейчас )?час|сколько (сейчас )?(времени|время)|(какое |точное )?(сейчас )?время|time)( сейчас)?$/, // «сколько времени займёт…» is a question for the brain
     run: () => {
       const d = new Date();
       return { say: `Сейчас ${d.getHours()}:${pad(d.getMinutes())}, сэр.` };
@@ -574,7 +633,7 @@ const SKILLS = [
   },
   {
     name: 'date',
-    re: /(какое (сегодня |сейчас )?число|какой (сегодня |сейчас )?день( недели)?|какая (сегодня |сейчас )?дата|какое сегодня)/,
+    re: /^(сегодня )?(какое (сегодня |сейчас )?число|какой (сегодня |сейчас )?день( недели)?|какая (сегодня |сейчас )?дата|какое сегодня|число|дата)( сегодня| сейчас)?$/,
     run: () => {
       const d = new Date();
       return { say: `Сегодня ${DAYS[d.getDay()]}, ${ORD[d.getDate()]} ${MONTHS[d.getMonth()]}, сэр.` };
@@ -583,8 +642,8 @@ const SKILLS = [
   {
     name: 'battery',
     re: /(заряд|батаре|аккумулятор|сколько (осталось )?(зарядки|работать от батареи))/,
-    not: /(заряди|зарядн[а-яё]+ устройств|купи|цена|стоит)/,
-    run: async () => ({ say: batteryPhrase(await battery()) }),
+    not: /(заряди|устройств|купи|цен[аыу]|стоит|телефон|айфон|iphone|наушник|мыш|клавиатур|машин|самокат|часов|колонк|электрическ|элементарн|почему|зачем|как (продлить|заменить|сберечь|сэкономить|увеличить|работает)|какую|лучше|кабел|порядк)/,
+    run: async (t) => (t.split(' ').length > 8 ? null : { say: batteryPhrase(await battery()) }),
   },
   {
     name: 'volume-set',
@@ -638,33 +697,28 @@ const SKILLS = [
   },
   {
     name: 'timer',
-    re: /(таймер|напомни|засеки|разбуди).*?(через|на)?\s*(\d+|[а-я]+(\s+[а-я]+)?)?\s*(секунд[а-яё]*|минут[а-яё]*|час[а-яё]*|полчаса|полминуты)/,
+    digits: true,
+    re: /(таймер|напомни|засеки|разбуди).*(секунд|минут|час|полчаса|полминуты)/,
     run: async (t, ctx) => {
-      const m = t.match(/(\d+(?:[.,]\d+)?|(?:[а-я]+\s+)?[а-я]+)?\s*(секунд[а-яё]*|минут[а-яё]*|час[а-яё]*|полчаса|полминуты)/);
-      if (!m) return null;
-      let n = m[1] ? parseNumber(m[1]) : null;
-      const unit = m[2];
-      if (unit === 'полчаса') n = 30 * 60;
-      else if (unit === 'полминуты') n = 30;
-      else {
-        if (n === null) n = 1; // «таймер на минуту»
-        n *= /^сек/.test(unit) ? 1 : /^мин/.test(unit) ? 60 : 3600;
-      }
+      if (/(напомни|разбуди)/.test(t) && !/через/.test(t)) return null; // «напомни в час дня»: not a duration
+      if (/(сколько|когда|осталось)/.test(t)) return null;
+      const d = duration(t);
+      if (!d) return null;
       // Whatever is left after the command and the time is what to remind about.
-      const rest = t.replace(m[0], ' ')
-        .replace(/^\s*(поставь|заведи|включи)?\s*(таймер|напомни|засеки|разбуди)\s*(мне)?/, '')
+      const rest = d.rest
+        .replace(/^\s*(поставь|заведи|включи|запусти|установи)?\s*(таймер|напомни|засеки|разбуди)\s*(мне|меня)?/, '')
         .replace(/(^|\s)(через|на)(?=\s|$)/g, ' ')
+        .replace(/^\s*и(?=\s|$)/, ' ')
         .replace(/^\s*(чтобы|что|про|о том что)\s+/, '')
         .replace(/\s+/g, ' ').trim();
-      const text = rest ? `Напоминаю: ${rest}` : 'Время вышло, сэр.';
-      ctx.ui.timer(Math.round(n), text);
-      const mins = Math.round(n / 60);
-      return { say: n < 60 ? `Таймер на ${Math.round(n)} с.` : n % 3600 === 0 ? `Таймер на ${n / 3600} ч.` : `Таймер на ${mins} мин.` };
+      ctx.ui.timer(d.sec, /разбуди/.test(t) ? 'Сэр, пора вставать.' : rest ? `Напоминаю: ${rest}` : 'Время вышло, сэр.');
+      const time = sayDuration(d.sec);
+      return { say: /напомни/.test(t) ? `Напомню через ${time}, сэр.` : /разбуди/.test(t) ? `Разбужу через ${time}, сэр.` : `Таймер на ${time}.` };
     },
   },
   {
     name: 'lock',
-    re: /(заблокируй|заблокировать|блокируй) (комп|пк|экран|компьютер|систему)/,
+    re: /^(заблокируй|заблокировать|блокируй) (мой )?(комп[а-я]*|пк|экран|систему|ноут[а-я]*)$/,
     run: async () => { setTimeout(() => runPowerShell('rundll32.exe user32.dll,LockWorkStation'), 1200); return { say: 'Блокирую.' }; },
   },
   {
@@ -674,7 +728,7 @@ const SKILLS = [
   },
   {
     name: 'screenshot',
-    re: /(сделай |сними )?(скриншот|скрин|снимок экрана)/,
+    re: /^(сделай |сними |сохрани )?(мне )?(скриншот|скрин|снимок экрана)( экрана| всего экрана)?$/, // «как сделать скриншот» is a question
     run: async () => {
       const file = await screenshot();
       setTimeout(() => shell.showItemInFolder(file), 300);
@@ -712,11 +766,12 @@ const SKILLS = [
   },
   {
     name: 'sleep',
-    re: /(спящий режим|в сон|усыпи (комп|пк|компьютер))/,
+    re: /^(включи |перейди в |уйди в )?спящий режим$|^включи режим сна$|^(отправь|переведи|погрузи) (комп[а-я]*|пк|ноут[а-я]*) в (спящий режим|сон|режим сна)$|^усыпи (комп[а-я]*|пк|ноут[а-я]*)$/,
     run: async () => { setTimeout(() => runPowerShell('rundll32.exe powrprof.dll,SetSuspendState 0,1,0'), 3500); return { say: 'Спокойной ночи, сэр.' }; },
   },
   {
     name: 'close-app',
+    not: /(принтер|печат)/,
     re: /^(закрой|выключи|заверши|выйди из) (?!комп|пк|звук|систему|все окна|панел|окно джарвиса)(.+)$/,
     run: async (t) => {
       const name = t.replace(/^(закрой|выключи|заверши|выйди из)\s+(приложение|программу|игру)?\s*/, '');
@@ -726,9 +781,13 @@ const SKILLS = [
   },
   {
     name: 'printer',
-    re: /(принтер|печат|допечат)/,
+    // «поставь скорость спорт» without the word «печать» counts too, once a printer is connected.
+    re: /(принтер|печат|допечат)|(скорость|режим) (на )?(тих|стандартн|спорт|безумн)|(тих|стандартн|спортивн|безумн)[а-я]* (скорость|режим)/,
     not: /(документ|бумаг|лист|страниц|pdf)/,
-    run: async (t, ctx) => (ctx.printer ? ctx.printer.answer(t) : null),
+    run: async (t, ctx) => {
+      if (!ctx.printer || (!/(принтер|печат)/.test(t) && !(ctx.printer.enabled && ctx.printer.enabled()))) return null;
+      return ctx.printer.answer(t);
+    },
   },
 ];
 
@@ -747,6 +806,7 @@ function clean(text) {
 async function handle(text, ctx) {
   const t = clean(text);
   if (!t || t.length > 300) return null;
+  ctx = { ...ctx, raw: text };
   const td = wordsToDigits(t); // "в семь тридцать" -> "в 7 30" for the skills that need numbers
   for (const s of SKILLS) {
     const x = s.digits ? td : t;

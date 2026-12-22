@@ -60,18 +60,29 @@ class Agent extends EventEmitter {
     this.emit('reset');
   }
 
+  // The user pressed stop: also forgets a question that is still waiting for its turn.
   cancel() {
+    this.seq = (this.seq || 0) + 1;
+    this.stopRun();
+  }
+
+  stopRun() {
+    this.cancelled = true;
     if (this.abort) this.abort.abort();
   }
 
   async ask(text, { source = 'text' } = {}) {
-    if (this.busy) this.cancel();
+    const my = (this.seq = (this.seq || 0) + 1);
+    if (this.busy) this.stopRun();
     while (this.busy) await new Promise((r) => setTimeout(r, 50));
+    if (my !== this.seq) return ''; // a newer question came while waiting
     this.busy = true;
+    this.cancelled = false;
     const now = Date.now();
     if (now - this.lastActivity > IDLE_RESET_MS || this.messages.length > MAX_MESSAGES) this.messages = [];
     this.lastActivity = now;
     this.abort = new AbortController();
+    const { signal } = this.abort;
 
     const ctx = await this.getContext().catch(() => ({}));
     const facts = memory.list();
@@ -94,7 +105,7 @@ class Agent extends EventEmitter {
     } catch (err) {
       // Drop the unanswered turn so the next question starts from a valid history.
       this.messages = [];
-      if (this.abort.signal.aborted) this.emit('cancelled');
+      if (signal.aborted) this.emit('cancelled');
       else this.emit('error', friendlyError(err));
     } finally {
       this.busy = false;
@@ -159,7 +170,7 @@ class Agent extends EventEmitter {
         if (this.abort.signal.aborted) throw new Error('aborted');
         try {
           const out = await this.tools.run(tu.name, tu.input);
-          results.push({ type: 'tool_result', tool_use_id: tu.id, content: typeof out === 'string' ? out : out });
+          results.push({ type: 'tool_result', tool_use_id: tu.id, content: out || 'ok' });
         } catch (err) {
           results.push({ type: 'tool_result', tool_use_id: tu.id, content: `Error: ${err.message}`, is_error: true });
         }

@@ -141,7 +141,9 @@ function prepare(text) {
   // Time: 19:30 -> девятнадцать тридцать, 9:05 -> девять ноль пять.
   t = t.replace(/\b(\d{1,2}):(\d{2})\b/g, (_m, h, m) => `${numberToWords(+h)} ${m === '00' ? 'ноль-ноль' : m[0] === '0' ? 'ноль ' + numberToWords(+m[1]) : numberToWords(+m)}`);
   // Number + unit (with the right noun form), decimals, then plain numbers.
-  t = t.replace(/(\d+)(?:([.,])(\d+))?\s?(%|°[cс]?|[a-zа-яё₽$\/]+)?(?=[\s.,!?;:)]|$)/gi, (m, int, sep, frac, unit) => {
+  t = t.replace(/(\d+)(?:([.,])(\d+))?\s?(%|°[cс]?|[a-zа-яё₽$\/]+)?(?=[\s.,!?;:)]|$)/gi, (m, int, sep, frac, unit, offset, all) => {
+    // «3 с половиной», «5 с друзьями»: here «с» is a preposition, not seconds.
+    if (unit && /^с$/i.test(unit) && /^\s+[а-яё]/i.test(all.slice(offset + m.length))) return `${frac ? decimalToWords(int, frac, false, sep) : numberToWords(+int)} с`;
     let forms = null;
     let fem = false;
     if (unit) for (const [re, f, female] of UNITS) if (re.test(unit)) { forms = f; fem = !!female; break; }

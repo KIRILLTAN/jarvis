@@ -65,12 +65,12 @@ async function list(force = false) {
   if (!force && Date.now() - cache.at < CACHE_MS && cache.apps.length) return cache.apps;
   // Written to a file: the list is ~25 KB and console output gets clipped.
   const file = path.join(os.tmpdir(), `jarvis-apps-${process.pid}.json`);
-  await runPowerShell(`Get-StartApps | Select-Object Name, AppID | ConvertTo-Json -Compress | Set-Content -LiteralPath '${file}' -Encoding UTF8`);
+  await runPowerShell(`Get-StartApps | Select-Object Name, AppID | ConvertTo-Json -Compress | Set-Content -LiteralPath '${file.replace(/'/g, "''")}' -Encoding UTF8`);
   let apps = [];
   try { apps = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '') || '[]'); } catch { apps = []; }
   try { fs.unlinkSync(file); } catch { /* ignore */ }
   if (!Array.isArray(apps)) apps = [apps];
-  apps = apps.filter((a) => a && a.Name && a.AppID && !/uninstall|удал|деинстал|readme|help|справка|documentation|release notes|support center/i.test(a.Name));
+  apps = apps.filter((a) => a && a.Name && a.AppID && !/uninstall|(^|\s)удал(ить|ение)|деинстал|readme|help|справка|documentation|release notes|support center/i.test(a.Name));
   if (apps.length) cache = { at: Date.now(), apps };
   return apps;
 }
@@ -98,13 +98,19 @@ function coarse(s) {
     .replace(/[aeiouy]+/g, 'a').replace(/(.)\1+/g, '$1');
 }
 
+// «браузер» -> "google chrome", «телегу» -> "telegram"; anything unknown stays as said.
+function alias(q) {
+  const get = (k) => (Object.hasOwn(ALIASES, k) ? ALIASES[k] : null);
+  // Russian case endings: «телегу», «стима», «дискорде» -> try the base form too.
+  const stem = q.length > 3 ? q.replace(/(у|ю|а|я|е|ом|ем|ы)$/, '') : q;
+  return get(q) || get(stem) || get(stem + 'а') || get(stem + 'я') || q;
+}
+
 // Returns { app, score } for the best match, or null.
 async function find(query, { loose = false } = {}) {
   const q = plain(query).replace(/^(приложение|программу|программа|игру|игра|прогу)\s+/, '');
   if (!q) return null;
-  // Russian case endings: «телегу», «стима», «дискорде» -> try the base form too.
-  const stem = q.length > 3 ? q.replace(/(у|ю|а|я|е|ом|ем|ы)$/, '') : q;
-  const target = ALIASES[q] || ALIASES[stem] || ALIASES[stem + 'а'] || ALIASES[stem + 'я'] || q;
+  const target = alias(q);
   const apps = await list();
   const glued = q.replace(/\s+/g, ''); // «диско корд» heard as two words
   let best = null;
@@ -148,4 +154,4 @@ async function openFromCommand(text, { loose = false } = {}) {
   return best.app.Name;
 }
 
-module.exports = { list, find, launch, openFromCommand, phonetic, score };
+module.exports = { list, find, launch, openFromCommand, phonetic, score, alias };

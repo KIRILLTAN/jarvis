@@ -111,6 +111,8 @@ class OctoPrint {
     s.percent = Math.round(p.completion || 0);
     if (p.printTimeLeft != null) s.remainingMin = Math.round(p.printTimeLeft / 60);
     s.file = (job.json.job && job.json.job.file && (job.json.job.file.display || job.json.job.file.name)) || '';
+    // OctoPrint has no "finished" state: the job just goes back to Operational at 100 %.
+    if (s.state === 'idle' && s.file && s.percent >= 100) s.state = 'finished';
     if (s.state === 'error') s.error = job.json.error || st;
     const pr = await request(`${this.base}/api/printer?exclude=sd,state`, { headers: this.headers() }).catch(() => null);
     const t = pr && pr.json && pr.json.temperature;
@@ -206,6 +208,24 @@ class Bambu extends EventEmitter {
     this.data = {};
     this.lastMsg = 0;
     this.sock = null;
+    this.online = false; // signed in to the broker: only then may anything be published
+    this.setMaxListeners(50);
+  }
+  // Connects if needed and waits until the broker has let us in.
+  ready() {
+    if (this.sock && this.online) return Promise.resolve();
+    // A rejected password or token won't get better by itself: don't knock every minute.
+    if (this.authFailed && Date.now() - this.authFailed < 30 * 60000) return Promise.reject(new Error(this.lastError));
+    this.connect();
+    if (!this.sock) return Promise.reject(new Error(this.lastError || 'Принтер не подключён'));
+    return new Promise((resolve, reject) => {
+      const end = (fn, v) => { clearTimeout(t); this.off('online', ok); this.off('down', no); fn(v); };
+      const ok = () => end(resolve);
+      const no = () => end(reject, new Error(this.lastError || 'Принтер Bambu Lab не отвечает'));
+      const t = setTimeout(() => { this.lastError = this.lastError || 'Принтер Bambu Lab не отвечает'; this.close(); }, 12000);
+      this.on('online', ok);
+      this.on('down', no);
+    });
   }
   connect() {
     if (this.sock) return;
@@ -223,6 +243,7 @@ class Bambu extends EventEmitter {
       sock.write(mqttPacket(1, 0, body));
     });
     sock.on('data', (d) => {
+      this.lastIn = Date.now();
       buf = Buffer.concat([buf, d]);
       for (;;) {
         if (buf.length < 2) break;
@@ -235,14 +256,12 @@ class Bambu extends EventEmitter {
         this.packet(type, body);
       }
     });
-    sock.setTimeout(0);
     const drop = (why) => {
       if (this.sock !== sock) return;
-      this.sock = null;
-      clearInterval(this.ping);
       if (why) this.lastError = why;
-      try { sock.destroy(); } catch { /* gone */ }
+      this.close();
     };
+    sock.on('timeout', () => { if (!this.online) drop(this.cloud ? 'нет связи с облаком Bambu Lab' : 'Принтер Bambu Lab не отвечает по сети'); });
     sock.on('error', (e) => drop(/ECONNREFUSED|EHOSTUNREACH|ETIMEDOUT|ENETUNREACH|ENOTFOUND|EAI_AGAIN/.test(e.code || '')
       ? (this.cloud ? 'нет связи с облаком Bambu Lab' : 'Принтер Bambu Lab не отвечает по сети') : e.message));
     sock.on('close', () => drop());
@@ -253,15 +272,25 @@ class Bambu extends EventEmitter {
         this.lastError = body[1] === 5 || body[1] === 4
           ? (this.cloud ? 'вход в Bambu Lab устарел: войди заново в настройках принтера' : 'Bambu Lab: неверный код доступа')
           : `Bambu Lab отказал (${body[1]})`;
-        this.authFailed = true;
+        if (body[1] === 5 || body[1] === 4) this.authFailed = Date.now();
         this.close();
         return;
       }
       this.lastError = '';
+      this.authFailed = 0;
+      this.online = true;
+      this.sock.setTimeout(0);
       const topic = `device/${this.serial}/report`;
       this.sock.write(mqttPacket(8, 2, Buffer.concat([Buffer.from([0, 1]), mqttString(topic), Buffer.from([0])])));
       this.publish({ pushing: { sequence_id: '0', command: 'pushall', version: 1, push_target: 1 } });
-      this.ping = setInterval(() => { if (this.sock) this.sock.write(Buffer.from([0xC0, 0])); }, 30000);
+      this.lastPushall = Date.now();
+      clearInterval(this.ping);
+      this.ping = setInterval(() => {
+        if (!this.sock) return;
+        if (Date.now() - this.lastIn > 95000) { this.close(); return; } // no answers to pings: the connection is dead
+        this.sock.write(Buffer.from([0xC0, 0]));
+      }, 30000);
+      this.emit('online');
     } else if (type === 3) { // PUBLISH (QoS 0)
       const tl = body.readUInt16BE(0);
       const payload = body.subarray(2 + tl).toString('utf8');
@@ -284,8 +313,7 @@ class Bambu extends EventEmitter {
   }
   // Sends a command and waits for the printer's answer (a few seconds at most).
   async command(obj, what) {
-    this.connect();
-    if (!this.lastMsg) await this.status().catch(() => {});
+    await this.ready();
     const seq = String(++this.seq);
     const key = Object.keys(obj)[0];
     obj[key].sequence_id = seq;
@@ -302,12 +330,21 @@ class Bambu extends EventEmitter {
     }
   }
   publish(obj) {
-    if (!this.sock) throw new Error(this.lastError || 'Принтер не подключён');
+    if (!this.sock || !this.online) throw new Error(this.lastError || 'Принтер не подключён');
     this.sock.write(mqttPacket(3, 0, Buffer.concat([mqttString(`device/${this.serial}/request`), Buffer.from(JSON.stringify(obj))])));
   }
-  close() { const s = this.sock; this.sock = null; clearInterval(this.ping); if (s) try { s.destroy(); } catch { /* gone */ } }
+  close() {
+    const s = this.sock;
+    this.sock = null;
+    this.online = false;
+    clearInterval(this.ping);
+    if (s) try { s.destroy(); } catch { /* gone */ }
+    this.emit('down');
+  }
   async status() {
-    this.connect();
+    try { await this.ready(); } catch (e) {
+      if (!this.lastMsg || Date.now() - this.lastMsg > 60000) throw e; // a short network blip: keep the last known state
+    }
     if (!this.lastMsg) {
       await new Promise((r) => {
         const done = () => { clearTimeout(t); this.off('update', done); r(); };
@@ -315,8 +352,9 @@ class Bambu extends EventEmitter {
         this.on('update', done);
       });
     }
-    if (!this.lastMsg || Date.now() - this.lastMsg > 5 * 60000) {
-      if (this.lastMsg) this.close(); // stale connection: reconnect next time
+    // An idle printer may stay quiet between full reports (every 5 minutes), so allow two of them.
+    if (!this.lastMsg || Date.now() - this.lastMsg > 11 * 60000) {
+      if (this.lastMsg) { this.lastMsg = 0; this.close(); } // stale connection: reconnect next time
       throw new Error(this.lastError || 'Принтер Bambu Lab не отвечает');
     }
     // P1/A1 only send what changed every few seconds; ask for a full report now and then.
@@ -330,6 +368,8 @@ class Bambu extends EventEmitter {
     s.layer = d.layer_num ?? null; s.totalLayers = d.total_layer_num ?? null;
     s.nozzle = d.nozzle_temper ?? null; s.nozzleTarget = d.nozzle_target_temper ?? null;
     s.bed = d.bed_temper ?? null; s.bedTarget = d.bed_target_temper ?? null;
+    // Bambu reports a print stopped by the user as FAILED with one of these codes.
+    if (s.state === 'error' && ([0x0300400C, 0x0500400E].includes(Number(d.print_error)) || Date.now() - (this.stoppedAt || 0) < 5 * 60000)) s.state = 'cancelled';
     if (s.state === 'error') s.error = d.print_error ? `код ${Number(d.print_error).toString(16).toUpperCase()}` : 'печать прервалась';
     s.chamber = d.chamber_temper ?? null;
     s.speed = d.spd_lvl ?? null;
@@ -342,9 +382,13 @@ class Bambu extends EventEmitter {
     return s;
   }
   async control(cmd, arg) {
-    if (cmd === 'pause' || cmd === 'resume' || cmd === 'stop') return this.command({ print: { command: cmd, param: '' } }, 'Команда печати');
+    if (cmd === 'pause' || cmd === 'resume' || cmd === 'stop') {
+      await this.command({ print: { command: cmd, param: '' } }, 'Команда печати');
+      if (cmd === 'stop') this.stoppedAt = Date.now();
+      return undefined;
+    }
     if (cmd === 'light') {
-      return this.command({ system: { command: 'ledctrl', led_node: 'chamber_light', led_mode: arg ? 'on' : 'off', led_on_time: 500, led_off_time: 500, loop_times: 0, interval_time: 0 } }, 'Свет');
+      return this.command({ system: { command: 'ledctrl', led_node: 'chamber_light', led_mode: arg ? 'on' : 'off', led_on_time: 500, led_off_time: 500, loop_times: 1, interval_time: 1000 } }, 'Свет');
     }
     if (cmd === 'speed') return this.command({ print: { command: 'print_speed', param: String(arg) } }, 'Скорость');
     throw new Error('Эту команду принтер не понимает');
@@ -366,11 +410,13 @@ function amsTrays(d) {
   for (const unit of a.ams || []) {
     for (const t of unit.tray || []) {
       if (!t.tray_type) continue;
-      const global = String(Number(unit.id) * 4 + Number(t.id));
-      out.push({ unit: Number(unit.id) + 1, slot: Number(t.id) + 1, type: t.tray_type, color: colorName(t.tray_color), hex: String(t.tray_color || '').slice(0, 6), remain: t.remain != null && t.remain >= 0 ? Number(t.remain) : null, active: now === global, humidity: unit.humidity ?? null });
+      // AMS HT units (one spool each) are numbered from 128 and are addressed by that number.
+      const ht = Number(unit.id) >= 128;
+      const global = String(ht ? Number(unit.id) : Number(unit.id) * 4 + Number(t.id));
+      out.push({ unit: ht ? `HT ${Number(unit.id) - 127}` : Number(unit.id) + 1, slot: Number(t.id) + 1, type: t.tray_type, color: colorName(t.tray_color), hex: String(t.tray_color || '').slice(0, 6), remain: t.remain != null && t.remain >= 0 ? Number(t.remain) : null, active: now === global, humidity: unit.humidity ?? null });
     }
   }
-  const v = d.vt_tray;
+  const v = d.vt_tray || (Array.isArray(d.vir_slot) ? d.vir_slot[0] : null);
   if (v && v.tray_type) out.push({ unit: 0, slot: 0, type: v.tray_type, color: colorName(v.tray_color), hex: String(v.tray_color || '').slice(0, 6), remain: null, active: now === '254', external: true });
   return out;
 }
@@ -418,36 +464,49 @@ class PrinterMonitor extends EventEmitter {
     if (key === this.configKey) return;
     this.configKey = key;
     if (this.driver && this.driver.close) this.driver.close();
-    this.driver = DRIVERS[cfg.type] ? new DRIVERS[cfg.type](cfg) : null;
+    this.driver = null;
     this.status = blank();
+    this.known = null;
+    // A half-filled form (type chosen, no address yet) must not break saving the settings.
+    try { if (DRIVERS[cfg.type]) this.driver = new DRIVERS[cfg.type](cfg); } catch (e) { this.lastError = e.message; this.status.error = e.message; }
     clearTimeout(this.timer);
     this.emit('status', this.status);
     if (this.driver) this.tick();
   }
   start() { this.reconfigure(); }
   async poll() {
-    if (!this.driver) throw new Error('3D-принтер не настроен');
+    if (!this.driver) throw new Error(this.enabled() && this.lastError ? this.lastError : '3D-принтер не настроен');
     return this.driver.status();
   }
   async tick() {
     clearTimeout(this.timer);
-    const prev = this.status;
+    const driver = this.driver;
+    const run = (this.run = (this.run || 0) + 1);
     let next;
     try { next = await this.poll(); this.lastError = ''; } catch (e) { next = { ...blank(), error: e.message }; this.lastError = e.message; }
-    if (!this.driver) return;
-    this.status = next;
-    this.emit('status', next);
-    if (prev.state !== next.state) {
-      if (next.state === 'finished' && (prev.state === 'printing' || prev.state === 'paused')) this.emit('event', { kind: 'finished', status: next });
-      if (next.state === 'paused' && prev.state === 'printing') this.emit('event', { kind: 'paused', status: next });
-      if (next.state === 'error' && prev.state !== 'offline') this.emit('event', { kind: 'error', status: next });
-      if (next.state === 'printing' && (prev.state === 'idle' || prev.state === 'preparing' || prev.state === 'finished')) this.emit('event', { kind: 'started', status: next });
-    }
+    // Another printer was chosen, or a newer poll started meanwhile: this result is stale.
+    if (!this.driver || driver !== this.driver || run !== this.run) return;
+    this.setStatus(next);
     const active = ['printing', 'paused', 'preparing'].includes(next.state);
+    clearTimeout(this.timer);
     this.timer = setTimeout(() => this.tick(), active ? 5000 : next.state === 'offline' ? 60000 : 20000);
   }
+  // Publishes a new status and its events. Compares with the last state seen while online, so a print
+  // that ends during a short connection loss is still announced.
+  setStatus(next) {
+    const prev = this.known;
+    this.status = next;
+    this.emit('status', next);
+    if (next.state === 'offline') return;
+    this.known = next.state;
+    if (!prev || prev === next.state) return;
+    if (next.state === 'finished' && ['printing', 'paused', 'preparing'].includes(prev)) this.emit('event', { kind: 'finished', status: next });
+    if (next.state === 'paused' && prev === 'printing') this.emit('event', { kind: 'paused', status: next });
+    if (next.state === 'error') this.emit('event', { kind: 'error', status: next });
+    if (next.state === 'printing' && prev !== 'paused') this.emit('event', { kind: 'started', status: next });
+  }
   async control(cmd, arg) {
-    if (!this.driver) throw new Error('3D-принтер не настроен');
+    if (!this.driver) throw new Error(this.enabled() && this.lastError ? this.lastError : '3D-принтер не настроен');
     if ((cmd === 'light' || cmd === 'speed') && !(this.driver instanceof Bambu)) throw new Error('Свет и скорость я умею менять только у Bambu Lab');
     await this.driver.control(cmd, arg);
     setTimeout(() => this.tick(), 1500);
@@ -471,9 +530,10 @@ class PrinterMonitor extends EventEmitter {
       if (/(останови|отмени|прерви|стоп) (печать|принтер)/.test(t)) {
         return { say: 'Остановить печать совсем? Это нельзя отменить, поэтому скажи: «Джарвис, точно останови печать».' };
       }
-      if (/(продолж|сними с паузы|возобнов)/.test(t)) { await this.control('resume'); return { say: 'Продолжаю печать.' }; }
-      if (/(пауз|приостанов)/.test(t)) { await this.control('pause'); return { say: 'Ставлю печать на паузу, сэр.' }; }
-      if (/(свет|подсветк|ламп)/.test(t)) {
+      if (/(продолжи(ть|те)?(\s|$)|сними с паузы|возобнови)/.test(t)) { await this.control('resume'); return { say: 'Продолжаю печать.' }; }
+      if (/(на паузу|приостанови|сделай паузу|^пауза)/.test(t)) { await this.control('pause'); return { say: 'Ставлю печать на паузу, сэр.' }; }
+      const asksLight = /(свет|подсветк|ламп)/.test(t) && /(горит|включен ли|включена ли|светится)/.test(t);
+      if (/(свет|подсветк|ламп)/.test(t) && !asksLight) {
         const on = !/(выключ|погаси|убери|отключ)/.test(t);
         await this.control('light', on);
         return { say: on ? 'Включил свет в принтере.' : 'Выключил свет в принтере.' };
@@ -484,8 +544,8 @@ class PrinterMonitor extends EventEmitter {
         return { say: `Скорость печати: ${SPEEDS[sp]} режим.` };
       }
       const s = await this.poll();
-      this.status = s;
-      this.emit('status', s);
+      this.setStatus(s);
+      if (asksLight) return { say: s.light ? `Свет в принтере ${s.light === 'off' ? 'выключен' : 'включён'}, сэр.` : 'Принтер не сообщил про свет.' };
       if (/(филамент|пластик|катушк|ams|амс|цвет|материал)/i.test(t)) return { say: amsPhrase(s), panel: amsPanel(s, this.name()) };
       if (/(ошибк|hms|проблем|предупрежд)/i.test(t)) return { say: hmsPhrase(s) };
       if (/(камер|температур|сопл|стол)/.test(t) && s.state !== 'offline') return { say: tempPhrase(s) };
@@ -496,7 +556,7 @@ class PrinterMonitor extends EventEmitter {
   }
 }
 
-const STATUS_RE = /(как там|как ид[её]т|сколько (осталось|ещ[её]|процент)|статус|состояни|процент|готов|печатает|допечат|напечатал|пауз|приостанов|продолж|возобнов|останови|отмени|прерви|температур|сопл|стол|свет|подсветк|скорост|филамент|пластик|катушк|ams|амс|ошибк|hms)/i;
+const STATUS_RE = /(как там|как ид[её]т|сколько (осталось|ещ[её]|процент)|статус|состояни|процент|готов|печатает|допечат|напечатал|пауз|приостанов|продолж|возобнов|останови|отмени|прерви|температур|сопл|стол|свет|подсветк|скорост|режим|филамент|пластик|катушк|ams|амс|ошибк|hms)/i;
 
 function tempPhrase(s) {
   const p = [];

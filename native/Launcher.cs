@@ -84,8 +84,18 @@ static class Program
     public static string NormalizeDir(string picked)
     {
         string full = Path.GetFullPath(picked).TrimEnd('\\');
-        if (string.Equals(Path.GetFileName(full), AppName, StringComparison.OrdinalIgnoreCase)) return full;
-        return Path.Combine(full, AppName);
+        string dir = string.Equals(Path.GetFileName(full), AppName, StringComparison.OrdinalIgnoreCase) ? full : Path.Combine(full, AppName);
+        // The user may already keep their own things in a folder with this name: go one level deeper.
+        while (IsForeign(dir)) dir = Path.Combine(dir, AppName);
+        return dir;
+    }
+
+    // A non-empty folder that is not a Jarvis installation. It must never be replaced or deleted.
+    public static bool IsForeign(string dir)
+    {
+        if (!Directory.Exists(dir)) return false;
+        if (File.Exists(Path.Combine(dir, ExeName)) || File.Exists(Path.Combine(dir, "version.txt")) && File.Exists(Path.Combine(dir, SetupName))) return false;
+        return Directory.GetFileSystemEntries(dir).Length > 0;
     }
 
     [STAThread]
@@ -366,6 +376,9 @@ class SetupForm : Form
             failed = true;
             ExitCode = 1;
             Set("Не получилось", ex.Message, 1);
+            // A failed update must not leave the user without Jarvis: start the version that is still there.
+            string exe = Path.Combine(Program.InstallDir, Program.ExeName);
+            if (update && File.Exists(exe)) { try { Process.Start(new ProcessStartInfo(exe) { WorkingDirectory = Program.InstallDir, UseShellExecute = true }); } catch { } }
             Ui(delegate { if (silent) Close(); });
         }
     }
@@ -377,6 +390,7 @@ class SetupForm : Form
 
     void InstallOrLaunch()
     {
+        if (Program.IsForeign(Program.InstallDir)) Program.InstallDir = Program.NormalizeDir(Program.InstallDir);
         string appExe = Path.Combine(Program.InstallDir, Program.ExeName);
         string current = Installed();
         Set("Проверяю последнюю версию…", "github.com/" + Program.Repo, -1);
@@ -444,14 +458,27 @@ class SetupForm : Form
             }
         }
         Directory.CreateDirectory(Path.GetDirectoryName(Program.InstallDir));
-        Directory.Move(root, Program.InstallDir);
+        for (int i = 0; ; i++)
+        {
+            try { Directory.Move(root, Program.InstallDir); break; }
+            catch
+            {
+                // An antivirus may be reading the new files. If it never lets go, put the old version back.
+                if (i > 20)
+                {
+                    try { if (Directory.Exists(old) && !Directory.Exists(Program.InstallDir)) Directory.Move(old, Program.InstallDir); } catch { }
+                    throw;
+                }
+                Thread.Sleep(500);
+            }
+        }
         if (root != staging) TryDelete(staging);
         TryDelete(old);
         try { File.Delete(zip); } catch { }
 
         File.WriteAllText(Path.Combine(Program.InstallDir, "version.txt"), tag);
         CopySelf();
-        Shortcuts(appExe);
+        Shortcuts(appExe, string.IsNullOrEmpty(current)); // an update must not bring back a desktop icon the user deleted
         RegisterUninstall(tag);
         RemoveOldClaudeIsland();
         Launch(appExe, (string.IsNullOrEmpty(current) ? "Установлено: " : "Обновлено до ") + tag);
@@ -542,14 +569,18 @@ class SetupForm : Form
 
     void KillRunning()
     {
-        foreach (Process p in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(Program.ExeName)))
-        {
-            try
+        // The helpers too: a voice or model process left behind keeps files locked and memory busy.
+        string data = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), Program.AppName);
+        foreach (string name in new string[] { Path.GetFileNameWithoutExtension(Program.ExeName), "piper", "wininput", "whisper-server", "llama-server" })
+            foreach (Process p in Process.GetProcessesByName(name))
             {
-                if (Program.IsUnder(p.MainModule.FileName, Program.InstallDir)) { p.Kill(); p.WaitForExit(5000); }
+                try
+                {
+                    string file = p.MainModule.FileName;
+                    if (Program.IsUnder(file, Program.InstallDir) || Program.IsUnder(file, data)) { p.Kill(); p.WaitForExit(5000); }
+                }
+                catch { }
             }
-            catch { }
-        }
     }
 
     static void TryDelete(string dir)
@@ -669,9 +700,9 @@ class SetupForm : Form
 
     void Uninstall()
     {
-        Ui(delegate { Opacity = 1; });
-        bool ok = false;
-        Invoke((Action)delegate
+        if (!silent) Ui(delegate { Opacity = 1; });
+        bool ok = silent; // the quiet uninstall must not ask
+        if (!silent) Invoke((Action)delegate
         {
             ok = MessageBox.Show(this, "Удалить Джарвиса? Настройки и память останутся в папке AppData.", Program.DisplayName,
                 MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes;
@@ -679,7 +710,7 @@ class SetupForm : Form
         if (!ok) { Ui(delegate { Close(); }); return; }
         Set("Удаляю…", Program.InstallDir, -1);
         KillRunning();
-        TryDelete(Program.InstallDir);
+        if (!Program.IsForeign(Program.InstallDir)) TryDelete(Program.InstallDir);
         TryDelete(StartMenuDir);
         try { File.Delete(StartMenuLink); } catch { }
         try { File.Delete(DesktopLink); } catch { }

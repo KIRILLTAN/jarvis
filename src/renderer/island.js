@@ -21,6 +21,7 @@
   let hovering = false;
   let pinned = false;
   let confirmId = null;
+  let speakToken = 0;
   let notifyQueue = [];
   let notifyTimer = null;
   const timers = []; // {end, text}
@@ -157,7 +158,9 @@
   function submit(text, source = 'text') {
     text = (text || '').trim();
     if (!text) return;
-    TTS.stop();
+    stopSpeaking();
+    // Typed while he was listening or thinking: that voice request is over.
+    if (source === 'text' && (Voice.state === 'awake' || Voice.state === 'busy')) Voice.idle();
     lastSource = source;
     busy = true;
     pinned = false;
@@ -186,9 +189,8 @@
   el.addEventListener('click', (e) => {
     // Tap the island while Jarvis talks: he stops.
     if (TTS.speaking && !e.target.closest('button')) {
-      TTS.stop();
-      Voice.speakingText = '';
-      Voice.idle();
+      stopSpeaking();
+      if (!busy) Voice.idle();
       window.Sounds.play('pop');
       return;
     }
@@ -209,15 +211,22 @@
     e.stopPropagation();
     api.cancel();
     busy = false;
-    TTS.stop();
+    confirmId = null;
+    stopSpeaking();
     Voice.idle();
     setView('idle');
   };
-  $('.view[data-name="answer"] .close').onclick = (e) => { e.stopPropagation(); TTS.stop(); Voice.idle(); setView('idle'); };
-  $('.view[data-name="answer"] .reply').onclick = (e) => { e.stopPropagation(); TTS.stop(); openInput(); };
+  $('.view[data-name="answer"] .close').onclick = (e) => {
+    e.stopPropagation();
+    stopSpeaking();
+    if (busy) { api.cancel(); busy = false; } // closed while still being written: no more of it
+    Voice.idle();
+    setView('idle');
+  };
+  $('.view[data-name="answer"] .reply').onclick = (e) => { e.stopPropagation(); stopSpeaking(); openInput(); };
   $('.view[data-name="answer"] .speak').onclick = (e) => {
     e.stopPropagation();
-    if (TTS.speaking) { TTS.stop(); return; }
+    if (TTS.speaking) { stopSpeaking(); if (!busy) Voice.idle(); return; }
     speak(lastAnswer);
   };
 
@@ -227,15 +236,18 @@
     $('.confirm-title').textContent = title;
     $('.confirm-detail').textContent = detail;
     clearTimeout(collapseTimer);
+    if (view === 'input') promptEl.blur();
+    clearTimeout(notifyTimer);
     setView('confirm');
     window.Sounds.play('pop');
+    if (window.__setStowed) window.__setStowed(false); // hidden with F2, the question would never be seen
   }
   function replyConfirm(ok) {
     if (confirmId == null) return;
     api.confirmReply(confirmId, ok);
     confirmId = null;
     statusEl.textContent = ok ? 'Выполняю…' : 'Отменено';
-    setView('thinking');
+    setView(busy ? 'thinking' : 'idle');
   }
   $('.pill-btn.allow').onclick = (e) => { e.stopPropagation(); replyConfirm(true); };
   $('.pill-btn.deny').onclick = (e) => { e.stopPropagation(); replyConfirm(false); };
@@ -262,14 +274,23 @@
     }, ms);
   }
 
+  function stopSpeaking() {
+    speakToken++;
+    TTS.stop();
+    Voice.speakingText = '';
+    $('.icon-btn.speak').classList.remove('on');
+  }
+
   async function speak(text) {
+    const my = ++speakToken; // a newer phrase or a stop makes the end of this one meaningless
     $('.icon-btn.speak').classList.add('on');
     Voice.setState('busy');
     Voice.speakingText = text;
     await TTS.speak(text, { voice: settings.ttsVoice, lang: settings.language === 'en' ? 'en' : 'ru', rate: settings.ttsRate || 1 });
+    if (my !== speakToken) return;
     Voice.speakingText = '';
     $('.icon-btn.speak').classList.remove('on');
-    if (Voice.state === 'busy') Voice.idle();
+    if (Voice.state === 'busy' && !busy) Voice.idle();
   }
 
   api.onAgent(async (ev) => {
@@ -290,18 +311,23 @@
         if (streamText.trim()) showAnswer(streamText, { streaming: true });
         break;
       case 'new-step':
+        if (!busy) return;
         streamText = '';
         if (view === 'answer') setView('thinking');
         break;
       case 'confirm':
         askConfirm(ev);
         break;
+      case 'confirm-drop': // answered by «stop» or a new question
+        confirmId = null;
+        if (view === 'confirm') setView(busy ? 'thinking' : 'idle');
+        break;
       case 'done': {
         if (ev.quiet) { // a local action like "пауза" or "следующий трек": no answer card, just a soft tick
           busy = false;
           window.Sounds.play('done');
           Voice.idle();
-          setView('idle');
+          if (view !== 'input') setView('idle');
           break;
         }
         busy = false;
@@ -311,7 +337,7 @@
         const wantVoice = settings.voiceReplies && (ev.source === 'voice' || lastSource === 'voice');
         if (wantVoice) {
           await speak(lastAnswer);
-          scheduleCollapse(5000);
+          if (!busy) scheduleCollapse(5000);
         } else {
           Voice.idle();
           scheduleCollapse(Math.min(25000, Math.max(7000, lastAnswer.length * 70)));
@@ -342,26 +368,34 @@
   const NOTIFY_ICONS = { info: 'ℹ️', error: '⚠️', update: '⬆️', timer: '⏰', 'timer-set': '⏱️', model: '🎙️', printer: '🖨️', battery: '🔋' };
 
   function notify(n) {
+    if (n.kind === 'timers-clear') { timers.length = 0; if (view === 'idle') setSize(...idleSize()); return; }
     if (window.__setStowed && (n.kind === 'timer' || n.kind === 'update')) window.__setStowed(false);
-    if (n.kind === 'timer-set' && n.seconds) {
-      timers.push({ end: Date.now() + n.seconds * 1000, text: n.text });
-      if (view === 'idle') setView('idle');
+    if (n.kind === 'timer-set' && n.end) {
+      if (!timers.some((t) => t.end === n.end)) timers.push({ end: n.end, text: n.text });
+      if (view === 'idle') setSize(...idleSize());
+      if (n.silent) return;
     }
     if ((n.kind === 'printer' || n.kind === 'battery') && n.speak) {
       if (window.__setStowed) window.__setStowed(false);
       window.Sounds.play(n.kind === 'printer' && !n.bad ? 'timer' : 'error');
       if (n.kind === 'printer') { el.classList.remove('squish'); void el.offsetWidth; el.classList.add('squish'); setTimeout(() => el.classList.remove('squish'), 260); }
-      if (settings.voiceReplies) setTimeout(() => speak(n.say || n.text), 900);
+      announce(n.say || n.text, 900);
       return showNotify(n, view === 'idle' || view === 'notify');
     }
     if (n.kind === 'timer') {
       timers.splice(0, timers.length, ...timers.filter((t) => t.end > Date.now() + 500));
       window.Sounds.play('timer');
-      if (settings.voiceReplies) setTimeout(() => speak(n.text), 1300);
-      return showNotify(n, true);
+      announce(n.text, 1300);
+      return showNotify(n, view !== 'confirm' && view !== 'input' && view !== 'listening');
     }
     if (view === 'idle') showNotify(n);
     else notifyQueue.push(n);
+  }
+
+  // Says a notice, but never talks over a command being spoken or a question being worked on.
+  function announce(text, delay) {
+    if (!settings.voiceReplies) return;
+    setTimeout(() => { if (Voice.state !== 'awake' && !busy && !TTS.speaking) speak(text); }, delay);
   }
 
   function showNotify(n, force) {
@@ -376,7 +410,7 @@
       btn.classList.remove('hidden');
       btn.onclick = async (e) => {
         e.stopPropagation();
-        const ok = await api.installUpdate();
+        const ok = await api.installUpdate().catch(() => false);
         if (!ok) $('.notify-text').textContent = 'Запусти JarvisSetup.exe для обновления';
       };
     }
@@ -387,7 +421,7 @@
 
   function hideNotify() {
     clearTimeout(notifyTimer);
-    if (view === 'notify') setView('idle');
+    if (view === 'notify') setView(busy ? 'thinking' : 'idle');
   }
 
   function flushNotify() {
@@ -447,10 +481,14 @@
     if (c.type === 'toggle-hidden') { setStowed(!stowed); return; }
     if (c.type === 'show') { setStowed(false); return; }
     if (c.type === 'say') { speak(c.text); return; }
-    if (c.type === 'toggle-input' && TTS.speaking) { TTS.stop(); Voice.speakingText = ''; Voice.idle(); return; } // the hotkey also shuts him up
+    if (c.type === 'voice-restart') { if (Voice.state === 'sleep' || Voice.state === 'off') Voice.restart(); return; }
+    if (c.type === 'toggle-input' && TTS.speaking) { stopSpeaking(); if (!busy) Voice.idle(); return; } // the hotkey also shuts him up
     if (c.type === 'toggle-input') { setStowed(false); view === 'input' ? closeInput() : openInput(); }
     if (c.type === 'open-input') { setStowed(false); openInput(); }
   });
+
+  // Something is already typed: a voice command must not throw it away.
+  const typing = () => view === 'input' && !!promptEl.value.trim();
 
   // ── voice wiring ─────────────────────────────────────────
   const micDot = $('.mic-dot');
@@ -459,8 +497,8 @@
   });
   Voice.addEventListener('wake', () => {
     if (window.__setStowed) window.__setStowed(false);
-    if (view === 'confirm' || view === 'input') return;
-    TTS.stop();
+    if (view === 'confirm' || typing()) { setTimeout(() => { if (Voice.state === 'awake') Voice.idle(); }, 0); return; }
+    stopSpeaking();
     if (busy) api.cancel();
     busy = false;
     transcriptEl.classList.remove('has-text');
@@ -476,22 +514,22 @@
     transcriptEl.classList.toggle('has-text', !!e.detail);
   });
   Voice.addEventListener('command', (e) => {
-    if (view === 'confirm') return;
+    if (view === 'confirm' || typing()) { Voice.idle(); return; }
     $('.transcript .text').textContent = e.detail;
     submit(e.detail, 'voice');
   });
   Voice.addEventListener('timeout', () => { if (view === 'listening') { window.Sounds.play('stow'); setView('idle'); } });
   // "Стоп" / "Джарвис, хватит" / the wake word while he talks or thinks.
+  Voice.addEventListener('transcribing', () => { if (view === 'listening') { $('.transcript .text').textContent = 'Распознаю…'; transcriptEl.classList.add('has-text'); } });
   Voice.addEventListener('interrupt', (e) => {
-    TTS.stop();
-    Voice.speakingText = '';
+    stopSpeaking();
     if (e.detail && e.detail.stop) {
       if (busy) { api.cancel(); busy = false; }
       window.Sounds.play('pop');
       Voice.idle();
-      if (view === 'thinking') setView('idle');
+      if (view === 'thinking' || view === 'listening') setView('idle');
       else if (view === 'answer') scheduleCollapse(2500);
-    }
+    } else if (!busy) Voice.idle(); // the wake word is still being said: the next words wake him
   });
   Voice.addEventListener('model-download', () => notify({ kind: 'model', text: 'Скачиваю голосовую модель (~45 МБ)…' }));
   Voice.addEventListener('error', (e) => notify({ kind: 'error', text: 'Голос: ' + e.detail }));

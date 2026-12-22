@@ -13,6 +13,14 @@ function liteActive(mode) {
   return mode === 'lite' || (mode !== 'full' && weakPc());
 }
 
+// Writes to a temporary file first and keeps the previous version as .bak.
+function writeJson(file, value) {
+  const tmp = file + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(value, null, 2));
+  try { JSON.parse(fs.readFileSync(file, 'utf8')); fs.copyFileSync(file, file + '.bak'); } catch { /* no good previous version */ }
+  try { fs.renameSync(tmp, file); } catch { fs.copyFileSync(tmp, file); fs.rmSync(tmp, { force: true }); } // an antivirus may hold the file
+}
+
 const DEFAULTS = {
   provider: 'alice', // alice (free, web chat) | claude (API key) | local (model on this PC)
   localModel: '', // ollama:<name> | lmstudio:<id> | gguf:<path>
@@ -65,16 +73,22 @@ class Settings extends EventEmitter {
     super();
     this.file = path.join(app.getPath('userData'), 'settings.json');
     this.data = { ...DEFAULTS };
-    try {
-      Object.assign(this.data, JSON.parse(fs.readFileSync(this.file, 'utf8')));
-    } catch { /* first run */ }
+    // A file damaged by a power cut must not lose everything: fall back to the previous copy.
+    for (const f of [this.file, this.file + '.bak']) {
+      try {
+        const v = JSON.parse(fs.readFileSync(f, 'utf8').replace(/^\uFEFF/, ''));
+        if (!v || typeof v !== 'object' || Array.isArray(v)) continue;
+        Object.assign(this.data, v);
+        break;
+      } catch { /* first run or a broken file */ }
+    }
     if (!this.data.wakeWord || /^claude$/i.test(this.data.wakeWord)) this.data.wakeWord = 'Джарвис';
     this.data.wakeWord = this.data.wakeWord.charAt(0).toUpperCase() + this.data.wakeWord.slice(1);
   }
 
   save() {
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
-    fs.writeFileSync(this.file, JSON.stringify(this.data, null, 2));
+    writeJson(this.file, this.data);
   }
 
   get(key) { return this.data[key]; }
@@ -145,4 +159,4 @@ class Settings extends EventEmitter {
   }
 }
 
-module.exports = { Settings, DEFAULTS, liteActive, weakPc };
+module.exports = { Settings, DEFAULTS, liteActive, weakPc, writeJson };
