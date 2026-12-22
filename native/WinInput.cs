@@ -300,36 +300,66 @@ static class WinInput
         catch { return true; }
     }
 
-    // Waits for a window that was not there when we started (the app being launched) and raises it.
-    // If none appears (the app was already running), raises the existing window matching the query.
+    // Is this a window of the program we look for? By exact title or process name; loose: anywhere in the title.
+    static bool Matches(IntPtr h, string[] alts, bool loose)
+    {
+        StringBuilder sb = new StringBuilder(256);
+        GetWindowText(h, sb, 256);
+        string title = sb.ToString().Trim().ToLowerInvariant();
+        string json = WinJson(h).ToLowerInvariant();
+        string proc = "";
+        uint pid; GetWindowThreadProcessId(h, out pid);
+        try { proc = Process.GetProcessById((int)pid).ProcessName.ToLowerInvariant(); } catch { }
+        foreach (string q in alts)
+        {
+            if (q.Length == 0) continue;
+            if (title == q || (q.Length >= 3 && proc.StartsWith(q))) return true;
+            if (q[0] == '"' && json.Contains(q)) return true; // '"process":"chrome'
+            if (loose && json.Contains(q)) return true;
+        }
+        return false;
+    }
+
+    static IntPtr FindExisting(string[] alts, bool loose)
+    {
+        foreach (IntPtr h in VisibleWindows()) // top of the Z-order first
+            if (!IsOurs(h) && Matches(h, alts, loose)) return h;
+        return IntPtr.Zero;
+    }
+
+    // Brings the launched program to the front. If it was already open, its window comes up at once;
+    // otherwise waits for the new window. Late windows (a slow start) are raised only if they are the program's own.
     static int RaiseNew(int timeoutMs, string query)
     {
         HashSet<IntPtr> before = new HashSet<IntPtr>(VisibleWindows());
+        string[] alts = (query ?? "").ToLowerInvariant().Split('|'); // "chrome|msedge|firefox"
+        bool hasQuery = alts.Length > 0 && alts[0].Length > 0;
+        IntPtr open = hasQuery ? FindExisting(alts, false) : IntPtr.Zero;
         Console.WriteLine("ready");
         Console.Out.Flush();
         Stopwatch sw = Stopwatch.StartNew();
+        bool raised = false;
         while (sw.ElapsedMilliseconds < timeoutMs)
         {
-            Thread.Sleep(150);
+            Thread.Sleep(100);
+            if (open != IntPtr.Zero && !raised && sw.ElapsedMilliseconds > 300)
+            {
+                ForceForeground(open);
+                raised = true;
+                Console.WriteLine(WinJson(open));
+                Console.Out.Flush();
+            }
+            if (raised && sw.ElapsedMilliseconds > 4000) return 0; // it may still open one more window of its own
             foreach (IntPtr h in VisibleWindows())
             {
                 if (before.Contains(h) || IsOurs(h) || GetWindow(h, 4) != IntPtr.Zero) continue; // skip owned popups
-                Thread.Sleep(250); // let it finish showing
+                if ((raised || sw.ElapsedMilliseconds > 9000) && !(hasQuery && Matches(h, alts, true))) continue;
+                Thread.Sleep(150); // let it finish showing
                 ForceForeground(h);
                 Console.WriteLine(WinJson(h));
                 return 0;
             }
-        }
-        if (!string.IsNullOrEmpty(query))
-        {
-            string[] alts = query.ToLowerInvariant().Split('|'); // "chrome|msedge|firefox"
-            foreach (IntPtr h in VisibleWindows()) // top of the Z-order first
-            {
-                if (IsOurs(h)) continue;
-                string j = WinJson(h).ToLowerInvariant();
-                foreach (string q in alts)
-                    if (q.Length > 0 && j.Contains(q)) { ForceForeground(h); Console.WriteLine(WinJson(h)); return 0; }
-            }
+            if (!raised && hasQuery && sw.ElapsedMilliseconds > 3000 && open == IntPtr.Zero) open = FindExisting(alts, true);
         }
         Console.WriteLine("none");
         return 0;
@@ -544,6 +574,14 @@ static class WinInput
                     return Uia(args);
                 case "uiaclick":
                     return UiaClick(args);
+                case "minimize":
+                case "maximize":
+                {
+                    IntPtr fg = GetForegroundWindow();
+                    if (fg == IntPtr.Zero || IsOurs(fg)) { Console.Error.WriteLine("no window"); return 1; }
+                    ShowWindow(fg, cmd == "minimize" ? 6 : 3);
+                    break;
+                }
                 case "raise":
                     return RaiseNew(int.Parse(args[1]), args.Length > 2 ? string.Join(" ", args, 2, args.Length - 2) : "");
                 case "focus":

@@ -111,4 +111,4 @@ async function click(target, { settings } = {}) {
   return `Нажал на «${best.text}»`;
 }
 
-module.exports = { look, click, ocr, userWindow };
+module.exports = { look, click, ocr, userWindow, bringUserWindow };

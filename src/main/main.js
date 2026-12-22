@@ -282,6 +282,7 @@ function setupAgent() {
         const t = timers.add(seconds, message);
         send('island:notify', { kind: 'timer-set', text: `Таймер: ${formatDuration(Math.round((t.end - Date.now()) / 1000))}`, end: t.end });
       },
+      listTimers: () => timers.items.slice().sort((a, b) => a.end - b.end),
       clearTimers: () => { const n = timers.clear(); send('island:notify', { kind: 'timers-clear', silent: true }); return n; },
     },
   });
@@ -403,7 +404,29 @@ function setupIpc() {
     if (on) { island.focus(); island.webContents.focus(); } else island.blur();
   });
   ipcMain.handle('voice:recent', () => recentHeard.slice());
-  ipcMain.on('agent:ask', async (_e, { text, source }) => {
+  const appOpts = () => ({ apps, loose: !!settings.get('speechDefect') });
+  // One command answered on this PC: a skill or an installed app. Null: it is for the brain.
+  async function runLocal(cmd) {
+    try {
+      const r = await skills.handle(cmd, { ui: tools.ui, printer, settings });
+      if (r) return r;
+    } catch (e) { console.error('skills', e); }
+    try {
+      const name = await apps.openFromCommand(/\w\.[a-z]{2,}/i.test(cmd) ? cmd : skills.clean(cmd), appOpts());
+      if (name) return { say: `Открываю ${name}, сэр.`, skill: 'app' };
+    } catch (e) { console.error('apps', e); }
+    return null;
+  }
+  // The renderer asks before the exact recognition: may this phrase run right away?
+  ipcMain.handle('voice:quick', async (_e, text) => {
+    try {
+      const t = englishToLocal(applySpeechFixes(String(text)));
+      return (await skills.quick(t, appOpts())) || !!(await skills.split(t, appOpts()));
+    } catch (e) { console.error('quick', e); return false; }
+  });
+  let lastSaid = '';
+  ipcMain.on('agent:ask', async (_e, { text, source, info }) => {
+    const t0 = Date.now();
     if (source === 'voice') {
       recentHeard.unshift(text);
       recentHeard.splice(15);
@@ -412,25 +435,34 @@ function setupIpc() {
     cancelAll(); // the previous question is no longer wanted
     const my = askSeq;
     const old = () => my !== askSeq; // stopped, or replaced by a newer question meanwhile
+    // How long each command took and who answered it, to find slow or missed ones later (kept on this PC only).
+    const note = (who) => logLine(`${source} «${String(text).slice(0, 80)}» -> ${who}, ${Date.now() - t0} ms${info ? ` (recognition ${info})` : ''}`);
     // Spoken in English: the quick commands understand the Russian verbs, so map the common ones.
     const local = englishToLocal(text);
-    // Time, battery, volume, music, timers, files, notes, the 3D printer…: answered right here.
-    try {
-      const r = await skills.handle(local, { ui: tools.ui, printer, settings });
+    if (/^(повтори|что ты сказал|повтори (последнее|ещ[её] раз|ответ))$/.test(skills.clean(local)) && lastSaid) {
+      send('agent:event', { type: 'done', text: lastSaid, source });
+      return;
+    }
+    // Time, volume, music, timers, files, programs, the 3D printer…: answered right here, no brain needed.
+    const parts = (await skills.split(local, appOpts()).catch(() => null)) || [local];
+    const got = [];
+    for (const p of parts) {
       if (old()) return;
-      if (r) {
+      const r = await runLocal(p);
+      if (r) got.push(r);
+    }
+    if (old()) return;
+    if (got.length) {
+      for (const r of got) {
         if (r.panel) send('panel:show', { id: `skill-${r.skill}`, icon: '✨', size: 'normal', ...r.panel });
         if (r.openSettings) setTimeout(() => openSettings(r.openSettings), 900);
-        send('agent:event', r.say ? { type: 'done', text: r.say, source } : { type: 'done', text: '', quiet: true, source });
-        return;
       }
-    } catch (e) { console.error('skills', e); }
-    // "открой стим" and the like: launch the installed app right away, no need to ask the brain.
-    try {
-      const name = await apps.openFromCommand(local, { loose: !!settings.get('speechDefect') });
-      if (old()) return;
-      if (name) { send('agent:event', { type: 'done', text: `Открываю ${name}, сэр.`, source }); return; }
-    } catch (e) { console.error('apps', e); }
+      const say = got.map((r) => r.say).filter(Boolean).join(' ');
+      if (say) lastSaid = say;
+      note(got.map((r) => r.skill).join('+'));
+      send('agent:event', say ? { type: 'done', text: say, source } : { type: 'done', text: '', quiet: true, source });
+      return;
+    }
     // "сколько памяти занято": read it right here, no need to ask the brain how to check.
     if (sysinfo.isQuestion(text)) {
       try {
@@ -443,7 +475,7 @@ function setupIpc() {
       } catch (e) { console.error('sysinfo', e); }
     }
     if (old()) return;
-    agent().ask(text, { source }).catch((e) => { logLine(`ask: ${e.stack || e}`); send('agent:event', { type: 'error', text: e.message }); });
+    agent().ask(text, { source }).then((a) => { if (a) lastSaid = a; note(`brain ${settings.get('provider')}`); }).catch((e) => { logLine(`ask: ${e.stack || e}`); send('agent:event', { type: 'error', text: e.message }); });
   });
   ipcMain.on('agent:cancel', cancelAll);
   ipcMain.on('alice:show', () => webAgent.show());

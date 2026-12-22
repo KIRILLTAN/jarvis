@@ -331,7 +331,7 @@
         if (now - this.awakeAt > wait) this.giveUp();
         return;
       }
-      if (now - this.heardAt > 2200 || now - this.awakeAt > 20000) {
+      if (now - this.heardAt > 1500 || now - this.awakeAt > 20000) {
         const t = this.heard;
         if (isNothing(t) || isCancel(t)) this.giveUp();
         else this.command(t);
@@ -441,16 +441,24 @@
     // If it is slow, fails or hears nothing, the Vosk text is used.
     async whisperCommand(voskText) {
       const my = (this.cmdSeq = (this.cmdSeq || 0) + 1);
+      const t0 = Date.now();
+      this.lastInfo = '';
+      // «открой магазин стим», «сделай громче»: already clear, so do it now instead of waiting seconds for Whisper.
+      if (window.island.quick) {
+        const sure = await Promise.race([window.island.quick(stripWake(voskText, this.cfg.wakeWord)).catch(() => false), new Promise((r) => setTimeout(() => r(false), 400))]);
+        if (my !== this.cmdSeq) return;
+        if (sure) { this.segStart = 0; this.lastInfo = `quick ${Date.now() - t0} ms`; this.emit('command', stripWake(voskText, this.cfg.wakeWord)); return; }
+      }
       const from = this.segStart || Math.max(this.speechStart || 0, Date.now() - 10000) - 300;
       this.segStart = 0;
-      await new Promise((r) => setTimeout(r, 250)); // the tail of the last word
+      await new Promise((r) => setTimeout(r, 150)); // the tail of the last word
       if (my !== this.cmdSeq) return; // cancelled meanwhile
       const wav = this.cutWav(from);
       let text = voskText;
       if (wav) {
         this.emit('transcribing');
         try {
-          const r = await Promise.race([window.island.transcribe(wav), new Promise((res) => setTimeout(() => res(null), 9000))]);
+          const r = await Promise.race([window.island.transcribe(wav), new Promise((res) => setTimeout(() => res(null), 6500))]);
           const t = stripWake(r && r.text ? r.text : '', this.cfg.wakeWord);
           // Whisper sometimes drops half the phrase or hears junk: then the Vosk text is the safer bet.
           const v = stripWake(voskText, this.cfg.wakeWord);
@@ -458,6 +466,7 @@
         } catch (e) { console.error('whisper', e); }
       }
       if (my !== this.cmdSeq) return;
+      this.lastInfo = `${text === voskText ? 'vosk' : 'whisper'} ${Date.now() - t0} ms`;
       if (isCancel(text)) { this.giveUp(); return; } // Whisper heard «отмена» where Vosk heard something else
       this.emit('command', text);
     }

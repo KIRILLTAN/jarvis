@@ -20,11 +20,11 @@ function launchRaised(launch, query = '') {
       Promise.resolve().then(launch).then(resolve, reject);
     };
     try {
-      child = spawn(helperPath(), ['raise', '9000', ...(query ? [query] : [])], { windowsHide: true });
+      child = spawn(helperPath(), ['raise', '30000', ...(query ? [query] : [])], { windowsHide: true });
       child.stdout.on('data', (d) => { if (/ready/.test(String(d))) go(); });
       child.on('error', go);
       child.on('exit', go);
-      setTimeout(go, 1500); // never hold the launch back for long
+      setTimeout(go, 700); // never hold the launch back for long
     } catch { go(); }
   });
 }

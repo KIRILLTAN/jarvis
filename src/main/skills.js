@@ -160,7 +160,7 @@ async function screenshot() {
 }
 
 // ── closing an app by spoken name ──
-async function closeApp(name) {
+async function findWindow(name) {
   const apps = require('./apps');
   const names = [...new Set([name, apps.alias(name)])]; // «браузер» is Chrome here too
   const list = JSON.parse(await runHelper(['windows']));
@@ -170,9 +170,14 @@ async function closeApp(name) {
     const s = Math.max(...names.map((n) => Math.max(apps.score(n, w.process), apps.score(n, w.title) - 6)));
     if (s >= 66 && (!best || s > best.s)) best = { w, s };
   }
-  if (!best) return null;
-  await runPowerShell(`$p = Get-Process -Id ${Number(best.w.pid)} -ErrorAction SilentlyContinue; if ($p) { [void]$p.CloseMainWindow() }`, 10000);
-  return best.w.title && best.w.title.length <= 30 ? best.w.title : best.w.process;
+  return best && best.w;
+}
+
+async function closeApp(name) {
+  const w = await findWindow(name);
+  if (!w) return null;
+  await runPowerShell(`$p = Get-Process -Id ${Number(w.pid)} -ErrorAction SilentlyContinue; if ($p) { [void]$p.CloseMainWindow() }`, 10000);
+  return w.title && w.title.length <= 30 ? w.title : w.process;
 }
 
 
@@ -208,11 +213,72 @@ const SYSTEM_APPS = [
 const FOLDER_RE = /^(рабочий стол|документы|загрузки|изображения|картинки|фото|музыку|музыка|видео|скриншоты|снимки экрана|заметки|домашнюю папку)$/;
 
 // Starts a program, URI (ms-settings:) or shell folder and brings its window to the front.
-function start(target) {
+function start(target, query = '') {
   return launchRaised(() => {
+    if (/^(steam|ms-settings):/i.test(target)) return shell.openExternal(target);
     spawn('cmd.exe', ['/c', 'start', '""', target], { windowsHide: true, detached: true, stdio: 'ignore' }).unref();
-  });
+    return undefined;
+  }, query);
 }
+
+const STEAM_RE = /(^|\s)(стим[а-я]?|стимом|стимп|стрим[а-я]?|steam)(?=\s|$)/;
+const STEAM_PAGES = [
+  [/библиотек|мои игры|игры в стим/, 'steam://nav/games', 'библиотеку'],
+  [/загрузк|скачивани/, 'steam://nav/downloads', 'загрузки'],
+  [/друз|друг|чат/, 'steam://open/friends', 'друзей'],
+  [/магазин|стор(?=\s|$)|store/, 'steam://store', 'магазин'],
+  [/настройк|параметр/, 'steam://open/settings', 'настройки'],
+  [/профил/, 'steam://url/SteamIDMyProfile', 'профиль'],
+  [/сообществ|community/, 'steam://url/CommunityHome', 'сообщество'],
+  [/инвентар/, 'steam://url/SteamIDMyProfile/inventory', 'инвентарь'],
+  [/скриншот|скрины/, 'steam://open/screenshots', 'скриншоты'],
+  [/консол/, 'steam://open/console', 'консоль'],
+];
+// «открой магазин стим», «магазин стима», «стим магазин»: with a verb, or just the name of the page.
+function steamPage(t) {
+  if (!STEAM_RE.test(t) || /(почему|как |сколько|что |скачай|купи|найди|поищи)/.test(t)) return null;
+  if (!/^(открой|покажи|зайди|перейди|запусти|включи)\s/.test(t) && t.split(' ').length > 3) return null;
+  return STEAM_PAGES.find(([re]) => re.test(t)) || null;
+}
+
+// Keys by their spoken names.
+const KEY_NAMES = [
+  [/^(энтер|enter|ввод)$/, 'enter'], [/^(пробел|space)$/, 'space'], [/^(эскейп|искейп|escape|esc|эск)$/, 'esc'], [/^(таб|tab)$/, 'tab'],
+  [/^(бэкспейс|бекспейс|backspace)$/, 'backspace'], [/^(делит|delete|удалить)$/, 'delete'], [/^(стрелк[ау] )?вверх$/, 'up'], [/^(стрелк[ау] )?вниз$/, 'down'],
+  [/^(стрелк[ау] )?влево$/, 'left'], [/^(стрелк[ау] )?вправо$/, 'right'], [/^(ф|f|эф) ?(\d{1,2})$/, null],
+];
+function keyByName(s) {
+  for (const [re, key] of KEY_NAMES) { const m = s.match(re); if (m) return key || (+m[2] >= 1 && +m[2] <= 12 ? `f${+m[2]}` : null); }
+  return null;
+}
+// One phrase, one shortcut in the active window.
+const SHORTCUTS = [
+  [/^(сверни|спрячь) (это |текущее )?окно$/, 'minimize'], [/^(разверни|раскрой) (это |текущее )?окно( на весь экран)?$/, 'maximize'],
+  [/^(перемести |сдвинь |поставь |прикрепи )?окно (влево|налево|слева)$/, 'win+left'], [/^(перемести |сдвинь |поставь |прикрепи )?окно (вправо|направо|справа)$/, 'win+right'],
+  [/^окно на другой (экран|монитор)$|^(перемести|перекинь) окно на другой (экран|монитор)$/, 'win+shift+right'],
+  [/^(переключи окно|следующее окно|другое окно|предыдущее окно)$/, 'alt+tab'], [/^(покажи все окна|все окна)$/, 'win+tab'],
+  [/^(на )?(весь|полный) экран$|^(включи|выключи) полный экран$|^выйди из полного экрана$/, 'f11'],
+  [/^выдели вс[её]$/, 'ctrl+a'], [/^(скопируй|скопируй (это|выделенное))$/, 'ctrl+c'], [/^(вставь|вставь (это|текст|из буфера))$/, 'ctrl+v'],
+  [/^(вырежи|вырежи (это|выделенное))$/, 'ctrl+x'], [/^(отмени (последнее )?действие|шаг назад)$/, 'ctrl+z'], [/^(верни действие|шаг вперед)$/, 'ctrl+y'],
+  [/^сохрани( файл| документ| это)?$/, 'ctrl+s'], [/^(поиск|найди) на странице$/, 'ctrl+f'],
+  [/^(увеличь|прибавь) масштаб$/, 'ctrl+plus'], [/^(уменьши|убавь) масштаб$/, 'ctrl+minus'],
+  [/^(переключи|смени|поменяй) (язык|раскладку)$/, 'win+space'], [/^(открой )?(эмодзи|смайлики)$/, 'win+.'],
+  [/^(открой |покажи )?(буфер обмена|историю буфера)$/, 'win+v'], [/^(открой )?(меню )?пуск$/, 'win'],
+];
+const BROWSER = /^(chrome|msedge|firefox|browser|opera|brave|vivaldi|yandex)$/i;
+const TABS = [
+  [/^(открой |создай )?нов(ая|ую) вкладк[ау]$/, 'ctrl+t'], [/^закрой (эту |текущую )?вкладку$/, 'ctrl+w'], [/^(верни|восстанови|открой закрытую) вкладку$/, 'ctrl+shift+t'],
+  [/^следующ(ая|ую) вкладк[ау]$/, 'ctrl+tab'], [/^предыдущ(ая|ую) вкладк[ау]$/, 'ctrl+shift+tab'],
+  [/^(обнови|перезагрузи) (страницу|вкладку)$/, 'f5'], [/^(назад|вернись назад|предыдущая страница)$/, 'alt+left'], [/^вперед$/, 'alt+right'],
+];
+const lookup = (list, t) => (list.find(([re]) => re.test(t)) || [])[1] || null;
+async function pressAll(combo) {
+  // Typed into the island: the keys are meant for the window under it.
+  if (!/^(win|alt\+tab)/.test(combo) || /win\+(up|down|left|right|shift)/.test(combo)) await require('./screen').bringUserWindow();
+  for (const k of combo.split(' ')) await runHelper(/^(minimize|maximize)$/.test(k) ? [k] : ['key', k]);
+}
+const pcOff = (ctx) => ctx.settings && !ctx.settings.get('allowPcControl') && { say: 'Управление ПК выключено в настройках, сэр.' };
+const gigs = (b) => (b >= 1e9 ? `${Math.round(b / 1e8) / 10} ГБ`.replace('.', ',') : `${Math.round(b / 1e6)} МБ`);
 
 // "покупки" / "файл покупки на рабочем столе" -> { dir, name }
 function nameAndPlace(text) {
@@ -284,6 +350,7 @@ function asSaid(ctx, re, fallback) {
 const SKILLS = [
   {
     name: 'help',
+    quick: true,
     re: /^(что ты умеешь|что умеешь|твои (возможности|команды)|помощь|список команд|какие (есть )?команды)/,
     run: () => ({
       say: 'Вот что я умею, сэр. Подробности на экране.',
@@ -306,6 +373,12 @@ const SKILLS = [
           '- «Сделай скриншот», «сверни все окна», «заблокируй компьютер»',
           '- «Яркость 70» (на ноутбуке), «выключи компьютер», «отмени выключение»',
           '- «Как там печать?», «поставь печать на паузу» (3D-принтер)',
+          '- «Открой магазин стим», «запусти террарию», «какие игры установлены», «найди в стиме …»',
+          '- «Сверни окно», «окно влево», «переключись на дискорд», «закрой окно»',
+          '- «Новая вкладка», «закрой вкладку», «обнови страницу», «прокрути вниз»',
+          '- «Выдели всё», «скопируй», «вставь», «сохрани», «нажми энтер», «смени язык»',
+          '- «Сколько осталось на таймере», «подбрось монетку», «случайное число до 50», «повтори»',
+          '- Несколько дел сразу: «открой стим и дискорд», «сделай тише и открой ютуб»',
           '### Через нейросеть',
           '- Любые вопросы, поиск в интернете, сборки и билды для игр',
           '- «Создай файл с рецептом плова», «сохрани этот список в документы»: напишет и сохранит сам',
@@ -321,6 +394,8 @@ const SKILLS = [
   },
   {
     name: 'calc',
+    quick: true,
+    sure: (t) => calc(t) !== null,
     digits: true,
     re: /^(сколько будет|посчитай|вычисли|подсчитай|реши пример|сколько) .*\d|^(сколько будет|посчитай|вычисли|подсчитай) /,
     run: (t) => {
@@ -330,6 +405,7 @@ const SKILLS = [
   },
   {
     name: 'timer-cancel',
+    quick: true,
     re: /^(отмени|убери|выключи|останови|сбрось|удали) (все |мой |мои )?(таймер|будильник|напоминани)[а-я]*$/,
     run: (_t, ctx) => {
       if (!ctx.ui.clearTimers) return null;
@@ -371,29 +447,137 @@ const SKILLS = [
   {
     // Steam pages straight through steam:// links: instant and needs no clicking.
     name: 'steam',
-    re: /(стим|steam|стиме|стима)/,
+    quick: true,
+    re: STEAM_RE,
+    sure: (t) => !!steamPage(t),
     run: async (t) => {
-      const pages = [
-        [/библиотек|мои игры|игры в (стим|стиме)/, 'steam://nav/games', 'библиотеку'],
-        [/загрузк|скачивани/, 'steam://nav/downloads', 'загрузки'],
-        [/друз|друг|чат/, 'steam://open/friends', 'друзей'],
-        [/магазин|стор|store/, 'steam://store', 'магазин'],
-        [/настройк|параметр/, 'steam://open/settings', 'настройки'],
-        [/профил/, 'steam://url/SteamIDMyProfile', 'профиль'],
-        [/сообществ|community/, 'steam://url/CommunityHome', 'сообщество'],
-        [/инвентар/, 'steam://url/SteamIDMyProfile/inventory', 'инвентарь'],
-        [/скриншот|скрины/, 'steam://open/screenshots', 'скриншоты'],
-        [/консол/, 'steam://open/console', 'консоль'],
-      ];
-      if (!/^(открой|покажи|зайди в|перейди в|запусти|включи)\s/.test(t)) return null;
-      const p = pages.find(([re]) => re.test(t));
+      const p = steamPage(t);
       if (!p) return null;
-      await start(p[1]);
+      await start(p[1], 'steam');
       return { say: `Открываю ${p[2]} Steam, сэр.` };
     },
   },
   {
+    name: 'steam-search',
+    re: /^(найди|поищи) (игру )?(в стиме|в steam|в магазине стима?) (.+)$|^(найди|поищи) (игру )?(.+) (в стиме|в steam)$/,
+    run: async (t) => {
+      const q = t.replace(/^(найди|поищи)\s+(игру )?/, '').replace(/(^|\s)(в стиме|в steam|в магазине стима?)(?=\s|$)/, ' ').trim();
+      if (!q) return null;
+      await start(`steam://openurl/https://store.steampowered.com/search/?term=${encodeURIComponent(q)}`, 'steam');
+      return { say: `Ищу «${q}» в магазине Steam.` };
+    },
+  },
+  {
+    name: 'games',
+    quick: true,
+    re: /^(какие (у меня )?(есть |установлены |стоят )?игры( установлены| есть| стоят)?|(покажи|список) (мои |моих |установленных |установленные )?игры?|мои игры|во что (мне )?(поиграть|сыграть))$/,
+    run: async (t) => {
+      const list = await require('./steam').games();
+      if (!list.length) return { say: 'Не нашёл установленных игр Steam, сэр.' };
+      const pick = list[Math.floor(Math.random() * list.length)].name;
+      return {
+        say: /во что/.test(t) ? `Предлагаю ${pick}, сэр. Скажите «запусти» и название.` : `Установлено игр в Steam: ${list.length}. Список на экране.`,
+        panel: { title: 'Игры Steam', markdown: list.map((g) => `- **${g.name}** — ${gigs(g.size)}`).join('\n') },
+      };
+    },
+  },
+  {
+    name: 'tabs',
+    quick: true,
+    re: /(вкладк|страниц|^назад$|^вперед$|^вернись назад$)/,
+    sure: (t) => !!lookup(TABS, t),
+    run: async (t, ctx) => {
+      const combo = lookup(TABS, t);
+      if (!combo) return null;
+      if (pcOff(ctx)) return pcOff(ctx);
+      const { w, front } = await require('./screen').userWindow();
+      if (!BROWSER.test(w.process)) return { say: 'Сначала переключитесь на браузер, сэр.' }; // the same keys do other things elsewhere
+      if (!front) await runHelper(['focus', `"process":"${String(w.process).toLowerCase()}`]);
+      await pressAll(combo);
+      return { say: '' };
+    },
+  },
+  {
+    name: 'shortcut',
+    quick: true,
+    re: /./,
+    sure: (t) => !!lookup(SHORTCUTS, t),
+    run: async (t, ctx) => {
+      const combo = lookup(SHORTCUTS, t);
+      if (!combo) return null;
+      if (pcOff(ctx)) return pcOff(ctx);
+      await pressAll(combo);
+      return { say: '' };
+    },
+  },
+  {
+    name: 'press-key',
+    quick: true,
+    digits: true,
+    re: /^(нажми|жми)( на)? (клавишу |кнопку )?(.+)$/,
+    sure: (t) => !!keyByName(t.replace(/^(нажми|жми)( на)? (клавишу |кнопку )?/, '')),
+    run: async (t, ctx) => {
+      const key = keyByName(t.replace(/^(нажми|жми)( на)? (клавишу |кнопку )?/, ''));
+      if (!key) return null;
+      if (pcOff(ctx)) return pcOff(ctx);
+      await pressAll(key);
+      return { say: '' };
+    },
+  },
+  {
+    name: 'scroll',
+    quick: true,
+    re: /^(прокрути|пролистай|листай|крути|промотай)( страницу)? (сильно |немного |чуть )?(вниз|вверх|ниже|выше|в (самый )?(низ|верх|конец|начало))( сильно| немного| чуть)?$/,
+    run: async (t, ctx) => {
+      if (pcOff(ctx)) return pcOff(ctx);
+      await require('./screen').bringUserWindow();
+      const up = /вверх|выше|верх|начало/.test(t);
+      if (/(^|\s)в (самый )?(низ|верх|конец|начало)/.test(t)) await runHelper(['key', up ? 'ctrl+home' : 'ctrl+end']);
+      else await runHelper(['scroll', String((up ? 1 : -1) * (/сильно/.test(t) ? 15 : /немного|чуть/.test(t) ? 2 : 6))]);
+      return { say: '' };
+    },
+  },
+  {
+    name: 'switch-to',
+    re: /^(переключись|переключи|перейди|вернись) (на|в|к) (окно )?(.+)$/,
+    run: async (t) => {
+      const name = t.replace(/^(переключись|переключи|перейди|вернись) (на|в|к) (окно )?/, '');
+      const w = await findWindow(name);
+      if (!w) return null;
+      await runHelper(['focus', `"process":"${String(w.process).toLowerCase()}`]);
+      return { say: '' };
+    },
+  },
+  {
+    name: 'random',
+    quick: true,
+    digits: true,
+    re: /^(подбрось|брось|кинь|подкинь) (монет[а-я]*|кубик|кости)$|^орел или решка$|^(назови |загадай |дай )?случайное число( от (\d+))?( до (\d+))?$/,
+    run: (t) => {
+      const rnd = (a, b) => a + require('crypto').randomInt(b - a + 1);
+      if (/монет|решка/.test(t)) return { say: rnd(0, 1) ? 'Орёл, сэр.' : 'Решка, сэр.' };
+      if (/кубик|кости/.test(t)) return { say: `Выпало ${rnd(1, 6)}, сэр.` };
+      const m = t.match(/(?: от (\d+))?(?: до (\d+))?$/);
+      const a = Math.min(1e9, m && m[1] ? +m[1] : 1); const b = Math.min(1e9, m && m[2] ? +m[2] : 100);
+      return { say: `${rnd(Math.min(a, b), Math.max(a, b))}, сэр.` };
+    },
+  },
+  {
+    name: 'timer-left',
+    quick: true,
+    re: /^(сколько (времени )?осталось( (на|до) (таймер[а-я]*|будильник[а-я]*))?|(какие|покажи) (у меня )?(таймеры|будильники|напоминания))$/,
+    run: (t, ctx) => {
+      const list = ctx.ui.listTimers ? ctx.ui.listTimers() : [];
+      if (!list.length) return /таймер|будильник|напоминани/.test(t) ? { say: 'Сейчас ничего не запущено, сэр.' } : null;
+      const left = (x) => sayDuration(Math.max(1, Math.round((x.end - Date.now()) / 1000)));
+      const r = { say: `Осталось ${left(list[0])}, сэр.` };
+      if (list.length > 1) r.panel = { title: 'Таймеры и напоминания', markdown: list.map((x) => `- **${left(x)}** — ${x.text}`).join('\n') };
+      return r;
+    },
+  },
+  {
     name: 'screen-look',
+    quick: true,
     re: /^(что (у меня )?(на|сейчас на) экране|что ты видишь|посмотри на экран|прочитай (что на )?экран|что в (этом|активном) окне)/,
     run: async () => {
       const r = await require('./screen').look({ withOcr: true });
@@ -412,6 +596,7 @@ const SKILLS = [
   },
   {
     name: 'open-folder',
+    quick: true,
     re: /^(открой|покажи|зайди в|перейди в) (папку )?(рабочий стол|документы|загрузки|изображения|картинки|фото|музыку|музыка|видео|скриншоты|снимки экрана|заметки|мои заметки|домашнюю папку)$/,
     run: async (t) => {
       if (t === 'покажи рабочий стол') return null; // that means: minimise the windows
@@ -424,12 +609,14 @@ const SKILLS = [
       }
       const dir = files.resolve(name);
       fs.mkdirSync(dir, { recursive: true });
-      await start(dir);
+      await start(dir, path.basename(dir));
       return { say: '' };
     },
   },
   {
     name: 'open-site',
+    quick: true,
+    sure: (t) => { const w = t.replace(/^(открой сайт|открой|зайди на|зайди в|перейди на)\s+/, ''); return SITES.some(([re]) => re.test(w)); },
     re: /^(открой|зайди на|зайди в|перейди на|открой сайт) (.+)$/,
     run: async (t) => {
       const what = t.replace(/^(открой сайт|открой|зайди на|зайди в|перейди на)\s+/, '');
@@ -441,6 +628,8 @@ const SKILLS = [
   },
   {
     name: 'open-system',
+    quick: true,
+    sure: (t) => { const w = t.replace(/^(открой|запусти|покажи|зайди в)\s+/, ''); return SYSTEM_APPS.some(([re]) => re.test(w)) || /^(параметры|настройки)( windows| виндоус| винды| системы)?$/.test(w); },
     re: /^(открой|запусти|покажи|зайди в) (.+)$/,
     run: async (t, ctx) => {
       const what = t.replace(/^(открой|запусти|покажи|зайди в)\s+/, '');
@@ -449,7 +638,7 @@ const SKILLS = [
       if (settingsM) {
         const page = settingsM[4] ? (SETTINGS_PAGES.find(([re]) => re.test(settingsM[4])) || [])[1] : 'ms-settings:';
         if (!page) return null;
-        await start(page);
+        await start(page, 'параметры|settings');
         return { say: '' };
       }
       const sys = SYSTEM_APPS.find(([re]) => re.test(what));
@@ -625,6 +814,7 @@ const SKILLS = [
   },
   {
     name: 'time',
+    quick: true,
     re: /^((который|какой) (сейчас )?час|сколько (сейчас )?(времени|время)|(какое |точное )?(сейчас )?время|time)( сейчас)?$/, // «сколько времени займёт…» is a question for the brain
     run: () => {
       const d = new Date();
@@ -633,6 +823,7 @@ const SKILLS = [
   },
   {
     name: 'date',
+    quick: true,
     re: /^(сегодня )?(какое (сегодня |сейчас )?число|какой (сегодня |сейчас )?день( недели)?|какая (сегодня |сейчас )?дата|какое сегодня|число|дата)( сегодня| сейчас)?$/,
     run: () => {
       const d = new Date();
@@ -641,12 +832,14 @@ const SKILLS = [
   },
   {
     name: 'battery',
+    quick: true,
     re: /(заряд|батаре|аккумулятор|сколько (осталось )?(зарядки|работать от батареи))/,
     not: /(заряди|устройств|купи|цен[аыу]|стоит|телефон|айфон|iphone|наушник|мыш|клавиатур|машин|самокат|часов|колонк|электрическ|элементарн|почему|зачем|как (продлить|заменить|сберечь|сэкономить|увеличить|работает)|какую|лучше|кабел|порядк)/,
     run: async (t) => (t.split(' ').length > 8 ? null : { say: batteryPhrase(await battery()) }),
   },
   {
     name: 'volume-set',
+    quick: true,
     re: /(громкость|звук)\s+(на\s+)?(\d+|[а-я]+(\s+[а-я]+)?)\s*(процент[а-яё]*)?$/,
     run: async (t) => {
       const n = parseNumber(t.replace(/^.*?(громкость|звук)\s+(на\s+)?/, ''));
@@ -657,46 +850,56 @@ const SKILLS = [
   },
   {
     name: 'volume-get',
+    quick: true,
     re: /^(какая|сколько) (сейчас )?громкост/,
     run: async () => { const v = await volume('get'); return { say: v.muted ? `Звук выключен, громкость ${v.volume} %.` : `Громкость ${v.volume} %, сэр.` }; },
   },
   {
     name: 'volume-up',
+    quick: true,
     re: /^(сделай )?(по)?громче|^прибавь (звук|громкость)|^увеличь (звук|громкость)/,
     run: async () => { const v = await volume('add', 10); return { say: `Громкость ${v.volume} %.` }; },
   },
   {
     name: 'volume-down',
+    quick: true,
     re: /^(сделай )?(по)?тише$|^(сделай )?(по)?тише (звук|музыку)|^убавь (звук|громкость)|^уменьши (звук|громкость)/,
     run: async () => { const v = await volume('add', -10); return { say: `Громкость ${v.volume} %.` }; },
   },
   {
     name: 'mute',
+    quick: true,
     re: /^(выключи|отключи|убери|выруби|вырубай) звук|^без звука|^замьють|^(сделай )?беззвучн/,
     run: async () => { await volume('mute', 'on'); return { say: 'Звук выключен.' }; },
   },
   {
     name: 'unmute',
+    quick: true,
     re: /^(включи|верни|вруби) звук/,
     run: async () => { await volume('mute', 'off'); return { say: 'Звук включён, сэр.' }; },
   },
   {
     name: 'media-pause',
+    quick: true,
     re: /^(пауза|поставь на паузу|останови (музыку|видео|трек|песню)|сними с паузы|продолжи (музыку|воспроизведение|видео))$/,
     run: async () => { await runHelper(['key', 'playpause']); return { say: '' }; },
   },
   {
     name: 'media-next',
+    quick: true,
     re: /^(следующ[а-яё]+( трек| песн[а-яё]+)?|переключи (трек|песню)|дальше|скип|пропусти (трек|песню))$/,
     run: async () => { await runHelper(['key', 'nexttrack']); return { say: '' }; },
   },
   {
     name: 'media-prev',
+    quick: true,
     re: /^(предыдущ[а-яё]+( трек| песн[а-яё]+)?|прошл[а-яё]+ (трек|песн[а-яё]+)|верни (трек|песню))$/,
     run: async () => { await runHelper(['key', 'prevtrack']); return { say: '' }; },
   },
   {
     name: 'timer',
+    quick: true,
+    sure: (t) => /(таймер|засеки)/.test(t) && !!duration(t), // the text of a reminder is worth reading precisely
     digits: true,
     re: /(таймер|напомни|засеки|разбуди).*(секунд|минут|час|полчаса|полминуты)/,
     run: async (t, ctx) => {
@@ -718,16 +921,19 @@ const SKILLS = [
   },
   {
     name: 'lock',
+    quick: true,
     re: /^(заблокируй|заблокировать|блокируй) (мой )?(комп[а-я]*|пк|экран|систему|ноут[а-я]*)$/,
     run: async () => { setTimeout(() => runPowerShell('rundll32.exe user32.dll,LockWorkStation'), 1200); return { say: 'Блокирую.' }; },
   },
   {
     name: 'desktop',
+    quick: true,
     re: /(сверни все( окна)?|покажи рабочий стол|сверни всё)/,
     run: async () => { await runHelper(['key', 'win+d']); return { say: '' }; },
   },
   {
     name: 'screenshot',
+    quick: true,
     re: /^(сделай |сними |сохрани )?(мне )?(скриншот|скрин|снимок экрана)( экрана| всего экрана)?$/, // «как сделать скриншот» is a question
     run: async () => {
       const file = await screenshot();
@@ -737,6 +943,7 @@ const SKILLS = [
   },
   {
     name: 'brightness',
+    quick: true,
     re: /^(яркость|сделай ярче|сделай темнее|ярче|темнее|прибавь яркость|убавь яркость)/,
     run: async (t) => {
       const cur = await runPowerShell('(Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightness -ErrorAction Stop).CurrentBrightness', 15000);
@@ -774,6 +981,12 @@ const SKILLS = [
     not: /(принтер|печат)/,
     re: /^(закрой|выключи|заверши|выйди из) (?!комп|пк|звук|систему|все окна|панел|окно джарвиса)(.+)$/,
     run: async (t) => {
+      if (/^закрой (это |текущее )?(окно|приложение|программу|игру|его|это)$/.test(t)) {
+        const { w } = await require('./screen').userWindow();
+        if (!w || !w.pid || /^(explorer|jarvis|electron)$/i.test(w.process) && !w.title) return { say: 'Не вижу открытого окна, сэр.' };
+        await runPowerShell(`$p = Get-Process -Id ${Number(w.pid)} -ErrorAction SilentlyContinue; if ($p) { [void]$p.CloseMainWindow() }`, 10000);
+        return { say: 'Закрываю.' };
+      }
       const name = t.replace(/^(закрой|выключи|заверши|выйди из)\s+(приложение|программу|игру)?\s*/, '');
       const closed = await closeApp(name);
       return closed ? { say: `Закрываю ${closed}.` } : null;
@@ -781,6 +994,8 @@ const SKILLS = [
   },
   {
     name: 'printer',
+    quick: true,
+    sure: (t) => !/(останови|отмени|прерви|стоп)/.test(t) && t.split(' ').length <= 6,
     // «поставь скорость спорт» without the word «печать» counts too, once a printer is connected.
     re: /(принтер|печат|допечат)|(скорость|режим) (на )?(тих|стандартн|спорт|безумн)|(тих|стандартн|спортивн|безумн)[а-я]* (скорость|режим)/,
     not: /(документ|бумаг|лист|страниц|pdf)/,
@@ -797,9 +1012,48 @@ function clean(text) {
     .replace(/[!?«»"“”;]/g, ' ')
     .replace(/[.,:](?!\d)|(?<!\d)[.,:]/g, ' ') // keep "2.5", "13,8" and "18:30"
     .replace(/(^|\s)(пожалуйста|плиз|сэр)(?=\s|$)/g, ' ')
-    .replace(/^\s*(а|ну|эй|слушай|скажи|подскажи)\s+/, '')
-    .replace(/\s+/g, ' ')
+    .replace(/\s+/g, ' ').trim()
+    .replace(/^((а|и|ну|эй|так|слушай|скажи|подскажи|давай|быстро|быстренько|теперь|(ты )?(можешь|сможешь|можете|мог бы)( ты)?( мне)?) )+(?=\S)/, '')
+    // The recogniser and people say the verb in many ways: one form for all the rules below.
+    .replace(/^(открыть|откройте|открою|откроешь|откроет|открывай|отрой|откройся|приоткрой)(?=\s)/, 'открой')
+    .replace(/^(запустить|запустите|запускай|запущу|запустишь|запусти-ка)(?=\s)/, 'запусти')
+    .replace(/^(включить|включите|включай|включишь|вруби|врубай)(?=\s)/, 'включи')
+    .replace(/^(выключить|выключите|выключай|выключишь)(?=\s)/, 'выключи')
+    .replace(/^(закрыть|закройте|закрывай|закроешь)(?=\s)/, 'закрой')
+    .replace(/^(показать|покажите|показывай|покажешь)(?=\s)/, 'покажи')
+    .replace(/^(поставить|поставьте|ставь|поставишь)(?=\s)/, 'поставь')
+    .replace(/^(открой|запусти|включи|закрой|покажи|поставь|сделай) (мне|нам|ка)(?=\s)/, '$1')
     .trim();
+}
+
+// Is this surely a simple local command? Then it runs at once, without waiting for the slower, more exact
+// recognition. Nothing that deletes, closes, types or shuts down is ever "quick". Changes nothing.
+async function quick(text, { apps = null, loose = false } = {}) {
+  const t = clean(text);
+  if (!t || t.length > 120 || /[a-zа-я0-9]\.[a-zа-я]{2,}/i.test(text)) return false; // addresses and file names need care
+  const td = wordsToDigits(t);
+  for (const s of SKILLS) {
+    const x = s.digits ? td : t;
+    if (!s.re.test(x) || (s.not && s.not.test(x))) continue;
+    if (s.sure ? s.sure(x) : s.quick) return !!s.quick;
+    if (!s.quick) return false; // needs the exact words
+  }
+  const best = apps ? await apps.match(t, { loose }).catch(() => null) : null;
+  return !!best && best.score >= 85;
+}
+
+// «открой стим и дискорд», «сделай тише и открой ютуб» -> separate commands, but only if every part is surely local.
+async function split(text, opts) {
+  const parts = clean(text).split(/\s+(?:и|а потом|потом|затем|а затем|и потом|и затем)\s+/);
+  if (parts.length < 2 || parts.length > 4) return null;
+  const verb = (parts[0].match(/^(открой|запусти|включи)(?=\s)/) || [])[0];
+  const out = [];
+  for (const p of parts) {
+    if (await quick(p, opts)) out.push(p);
+    else if (verb && await quick(`${verb} ${p}`, opts)) out.push(`${verb} ${p}`);
+    else return null;
+  }
+  return out;
 }
 
 // Returns { say, panel? } if a local skill handled it, else null.
@@ -824,4 +1078,4 @@ async function handle(text, ctx) {
   return null;
 }
 
-module.exports = { handle, battery, batteryPhrase, parseNumber, clean, calc, wordsToDigits };
+module.exports = { handle, quick, split, battery, batteryPhrase, parseNumber, clean, calc, wordsToDigits };

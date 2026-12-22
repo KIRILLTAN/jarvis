@@ -1,6 +1,6 @@
 // Finds installed Windows apps by spoken name ("стим", "клод", "дискорд") and launches them.
 // Source of truth: the Start menu (Get-StartApps), so it covers classic, Store and Steam-game entries.
-const { shell } = require('electron');
+const { app, shell } = require('electron');
 const { spawn } = require('child_process');
 const fs = require('fs');
 const os = require('os');
@@ -24,6 +24,7 @@ const ALIASES = {
   'майнкрафт': 'minecraft launcher', 'роблокс': 'roblox', 'блендер': 'blender',
   'арк рейдерс': 'arc raiders', 'арк': 'arc raiders', 'кс': 'counter-strike', 'кс2': 'counter-strike 2',
   'музыку': 'яндекс музыка', 'музыка': 'яндекс музыка', 'яндекс музыку': 'яндекс музыка',
+  'гаррис мод': 'garry s mod', 'гарис мод': 'garry s mod', 'гмод': 'garry s mod', 'сайберпанк': 'cyberpunk 2077', 'раст': 'rust',
   'юнити': 'unity hub', 'фотошоп': 'photoshop', 'ворд': 'word', 'эксель': 'excel',
   // How the offline recogniser tends to mishear app names (its dictionary has no «дискорд», rarely picks «стим»).
   'стрим': 'steam', 'стин': 'steam', 'стил': 'steam', 'стиль': 'steam', 'стимп': 'steam', 'стоим': 'steam', 'стиме': 'steam', 'стимов': 'steam',
@@ -61,8 +62,23 @@ function lev(a, b) {
   return d[a.length][b.length];
 }
 
-async function list(force = false) {
-  if (!force && Date.now() - cache.at < CACHE_MS && cache.apps.length) return cache.apps;
+let loading = null;
+// The last list is kept on disk: right after a start reading it anew can take over 10 seconds.
+const saved = () => path.join(app.getPath('userData'), 'apps.json');
+function restore() {
+  if (cache.apps.length) return;
+  try { const v = JSON.parse(fs.readFileSync(saved(), 'utf8')); if (Array.isArray(v)) cache = { at: 0, apps: v.filter((a) => a && a.Name && a.AppID) }; } catch { /* first run */ }
+}
+// The list takes 1–3 s to read, so an old one is used at once and refreshed behind the scenes.
+function list(force = false) {
+  restore();
+  if (!force && cache.apps.length && Date.now() - cache.at < CACHE_MS) return Promise.resolve(cache.apps);
+  if (!loading) loading = read().finally(() => { loading = null; });
+  if (!force && cache.apps.length) { loading.catch(() => {}); return Promise.resolve(cache.apps); }
+  return loading;
+}
+
+async function read() {
   // Written to a file: the list is ~25 KB and console output gets clipped.
   const file = path.join(os.tmpdir(), `jarvis-apps-${process.pid}.json`);
   await runPowerShell(`Get-StartApps | Select-Object Name, AppID | ConvertTo-Json -Compress | Set-Content -LiteralPath '${file.replace(/'/g, "''")}' -Encoding UTF8`);
@@ -71,7 +87,15 @@ async function list(force = false) {
   try { fs.unlinkSync(file); } catch { /* ignore */ }
   if (!Array.isArray(apps)) apps = [apps];
   apps = apps.filter((a) => a && a.Name && a.AppID && !/uninstall|(^|\s)удал(ить|ение)|деинстал|readme|help|справка|documentation|release notes|support center/i.test(a.Name));
-  if (apps.length) cache = { at: Date.now(), apps };
+  // Steam games without a Start menu entry can be started by name too.
+  try {
+    const have = new Set(apps.map((a) => plain(a.Name)));
+    for (const g of await require('./steam').games()) if (!have.has(plain(g.name))) apps.push({ Name: g.name, AppID: `steam://rungameid/${g.id}` });
+  } catch (e) { console.error('steam games', e.message); }
+  if (apps.length) {
+    cache = { at: Date.now(), apps };
+    try { fs.writeFileSync(saved(), JSON.stringify(apps)); } catch { /* not critical */ }
+  }
   return apps;
 }
 
@@ -142,16 +166,24 @@ function launch(app) {
 // Verbs as the recogniser hears them: «открой», «открою», «откроешь», «отрой», «запусти», «запустишь», «включи»…
 const OPEN_RE = /^(?:(?:эй|ну|слушай|а)\s+)?(?:пожалуйста\s+)?(?:(?:от?кр[оы][а-яё]*|о?ткрой|отр[оы][а-яё]*|запуст[а-яё]*|включ[а-яё]*|зайди в|зайди|перейди в|open|launch|start|run)(?:\s+(?:мне|ка|нам|пожалуйста|приложение|программу|игру|прогу))*)\s+(.+?)(?:\s+пожалуйста)?[.!?]*$/i;
 
-async function openFromCommand(text, { loose = false } = {}) {
+// The app meant by an "open …" command: { app, score }, or null. Launches nothing.
+async function match(text, { loose = false } = {}) {
   const s = String(text).replace(/^\s*(джарвис|jarvis)[\s,]*/i, '').replace(/[,]/g, ' ').replace(/\s+/g, ' ').trim();
   const m = s.match(OPEN_RE);
   if (!m) return null;
   const what = m[1].trim();
   if (/(^|\s)(сайт|страниц|ссылк|видео|папк|файл|вкладк|http|www)|\.(ru|com|net|org)(\s|$)/i.test(what) || what.split(/\s+/).length > 4) return null;
-  const best = await find(what, { loose });
-  if (!best || best.score < (loose ? 60 : 66)) return null;
+  let best = await find(what, { loose });
+  // Not found in an old list: it may have been installed just now.
+  if ((!best || best.score < 60) && loading) { await loading.catch(() => {}); best = await find(what, { loose }); }
+  return best && best.score >= (loose ? 60 : 66) ? best : null;
+}
+
+async function openFromCommand(text, opts = {}) {
+  const best = await match(text, opts);
+  if (!best) return null;
   await launch(best.app);
   return best.app.Name;
 }
 
-module.exports = { list, find, launch, openFromCommand, phonetic, score, alias };
+module.exports = { list, find, launch, match, openFromCommand, phonetic, score, alias };

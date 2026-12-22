@@ -169,7 +169,7 @@
     statusEl.textContent = 'Думаю…';
     window.Sounds.play('send');
     setView('thinking');
-    api.ask(text, source);
+    api.ask(text, source, source === 'voice' ? Voice.lastInfo || '' : '');
   }
 
   promptEl.addEventListener('keydown', (e) => {

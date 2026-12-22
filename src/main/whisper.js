@@ -153,7 +153,7 @@ function stop() {
 
 function touch(lite) {
   clearTimeout(idleTimer);
-  idleTimer = setTimeout(stop, lite ? 2 * 60 * 1000 : 8 * 60 * 1000);
+  idleTimer = setTimeout(stop, lite ? 2 * 60 * 1000 : 20 * 60 * 1000);
 }
 
 // Starts whisper-server with the model loaded (kept warm for a few minutes).
