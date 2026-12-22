@@ -10,7 +10,7 @@ const on = (channel) => (cb) => {
 contextBridge.exposeInMainWorld('island', {
   setInteractive: (on) => ipcRenderer.send('island:interactive', !!on),
   setFocus: (on) => ipcRenderer.send('island:focus', !!on),
-  ask: (text, source = 'text', info = '') => ipcRenderer.send('agent:ask', { text, source, info }),
+  ask: (text, source = 'text', info = '', alt = '') => ipcRenderer.send('agent:ask', { text, source, info, alt }),
   cancel: () => ipcRenderer.send('agent:cancel'),
   reset: () => ipcRenderer.send('agent:reset'),
   confirmReply: (id, ok) => ipcRenderer.send('confirm:reply', { id, ok }),
@@ -21,6 +21,7 @@ contextBridge.exposeInMainWorld('island', {
   voiceModel: (lang) => ipcRenderer.invoke('voice:model', lang),
   transcribe: (wav) => ipcRenderer.invoke('voice:transcribe', wav),
   quick: (text) => ipcRenderer.invoke('voice:quick', text),
+  inCall: () => ipcRenderer.invoke('voice:in-call'),
   whisperWarm: () => ipcRenderer.send('voice:whisper-warm'),
   whisperStatus: () => ipcRenderer.invoke('voice:whisper-status'),
   voiceModelReady: (lang) => ipcRenderer.invoke('voice:model-ready', lang),

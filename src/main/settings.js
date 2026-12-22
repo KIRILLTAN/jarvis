@@ -32,6 +32,7 @@ const DEFAULTS = {
   wakeEnabled: true,
   wakeWord: 'Джарвис',
   micDeviceId: 'default',
+  ignoreInTalk: false, // do not wake on «Джарвис» said in a conversation or a call
   listenWait: 4, // seconds to wait for a command after «Джарвис» before closing
   speechDefect: false, // looser matching for lisp / burr / swallowed sounds
   understandEnglish: true, // a second small recogniser for English commands (only without Whisper)

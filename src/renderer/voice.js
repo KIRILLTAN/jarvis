@@ -128,8 +128,8 @@
       const tokens = text.toLowerCase().split(/\s+/).filter(Boolean);
       for (let i = 0; i < tokens.length; i++) {
         const t = norm(tokens[i]);
-        if (this.isWake(t)) return { hit: true, rest: tokens.slice(i + 1).join(' ') };
-        if (i + 1 < tokens.length && this.isWake(t + norm(tokens[i + 1]))) return { hit: true, rest: tokens.slice(i + 2).join(' ') };
+        if (this.isWake(t)) return { hit: true, before: tokens.slice(0, i).join(' '), rest: tokens.slice(i + 1).join(' ') };
+        if (i + 1 < tokens.length && this.isWake(t + norm(tokens[i + 1]))) return { hit: true, before: tokens.slice(0, i).join(' '), rest: tokens.slice(i + 2).join(' ') };
       }
       return { hit: false, rest: '' };
     }
@@ -164,6 +164,7 @@
     async applyConfig(cfg) {
       const prev = this.cfg;
       this.cfg = { ...cfg };
+      if (!!prev.ignoreInTalk !== !!cfg.ignoreInTalk) { this.talk = []; this.talkPhrase = false; this.watchCalls(); }
       const needRestart =
         prev.micDeviceId !== cfg.micDeviceId || prev.language !== cfg.language || prev.wakeEnabled !== cfg.wakeEnabled || !!prev.english !== !!cfg.english;
       if (needRestart || this.state === 'off') {
@@ -338,6 +339,35 @@
       }
     }
 
+    // «Не реагировать во время разговора»: the name counts only when it starts a phrase and there was
+    // hardly any other speech in the last half a minute, and no call is going on in this PC.
+    inTalk(before) {
+      if (!this.cfg.ignoreInTalk) return false;
+      if (this.inCall) return true;
+      if (before && !isNothing(before) && !/^((эй|привет|слушай|окей|ок|hey|ok|okay)\s*)+$/i.test(before)) return true;
+      const now = Date.now();
+      this.talk = (this.talk || []).filter((x) => now - x.at < 30000);
+      return this.talk.reduce((a, x) => a + x.n, 0) >= 5;
+    }
+
+    // Speech that was not meant for Jarvis (only the number of words is kept).
+    noteTalk(text) {
+      if (!this.cfg.ignoreInTalk || Date.now() - (this.idleAt || 0) < 2000) return; // the end of his own answer
+      const n = text.split(/\s+/).filter((w) => w.length > 1).length;
+      if (n) (this.talk = this.talk || []).push({ at: Date.now(), n });
+    }
+
+    // Asks Windows now and then whether a call is going on; only while the setting is on.
+    watchCalls() {
+      clearInterval(this.callTimer);
+      this.callTimer = null;
+      this.inCall = false;
+      if (!this.cfg.ignoreInTalk || !window.island || !window.island.inCall) return;
+      const check = () => window.island.inCall().then((v) => { this.inCall = !!v && !!this.cfg.ignoreInTalk; }).catch(() => {});
+      check();
+      this.callTimer = setInterval(check, 5000);
+    }
+
     giveUp() {
       this.idle();
       this.emit('timeout');
@@ -347,7 +377,11 @@
       if (!text) return;
       if (this.state === 'sleep') {
         const m = this.matchWake(text);
-        if (m.hit) { this.wake(false); this.emit('partial', m.rest); }
+        if (m.hit && !this.talkPhrase) {
+          // Decided once per phrase: it stays ignored to its end.
+          if (this.inTalk(m.before)) this.talkPhrase = true;
+          else { this.wake(false); this.emit('partial', m.rest); }
+        }
       } else if (this.state === 'awake') {
         const m = this.matchWake(text);
         const t = (m.hit ? m.rest : text).trim();
@@ -368,7 +402,9 @@
       if (!text) return;
       if (this.state === 'sleep') {
         const m = this.matchWake(text);
-        if (!m.hit) return;
+        const ignored = this.talkPhrase || (m.hit && this.inTalk(m.before));
+        this.talkPhrase = false;
+        if (!m.hit || ignored) { this.noteTalk(text); return; }
         const rest = m.rest.trim();
         if (isCancel(rest)) return; // «Джарвис… нет, ничего»
         if (isNothing(rest)) this.wake(false);
@@ -443,6 +479,7 @@
       const my = (this.cmdSeq = (this.cmdSeq || 0) + 1);
       const t0 = Date.now();
       this.lastInfo = '';
+      this.lastAlt = '';
       // «открой магазин стим», «сделай громче»: already clear, so do it now instead of waiting seconds for Whisper.
       if (window.island.quick) {
         const sure = await Promise.race([window.island.quick(stripWake(voskText, this.cfg.wakeWord)).catch(() => false), new Promise((r) => setTimeout(() => r(false), 400))]);
@@ -467,6 +504,7 @@
       }
       if (my !== this.cmdSeq) return;
       this.lastInfo = `${text === voskText ? 'vosk' : 'whisper'} ${Date.now() - t0} ms`;
+      this.lastAlt = stripWake(voskText, this.cfg.wakeWord); // a second opinion if this text makes no command
       if (isCancel(text)) { this.giveUp(); return; } // Whisper heard «отмена» where Vosk heard something else
       this.emit('command', text);
     }
@@ -474,6 +512,8 @@
     // Called when Claude finished (and stopped speaking): back to wake-word mode.
     idle() {
       clearInterval(this.awakeTimer);
+      this.idleAt = Date.now();
+      this.talkPhrase = false;
       this.cmdSeq = (this.cmdSeq || 0) + 1; // a command still being recognised is dropped
       if (this.stream && !this.cfg.wakeEnabled) { this.stop(); return; }
       if (this.stream) this.setState('sleep');
@@ -489,6 +529,11 @@
     let cut = -1;
     for (const n of names) { const i = lower.lastIndexOf(n); if (i >= 0 && i + n.length > cut) cut = i + n.length; }
     if (cut >= 0 && cut < 40 + (names[0].length)) t = t.slice(cut);
+    else {
+      // Whisper may spell the name its own way: «Джаррис, открой…».
+      const m = t.match(/^[\s,.!-]*([а-яёa-z]{5,9})[\s,.!]+(?=\S)/i);
+      if (m && lev(norm(m[1]), norm(wakeWord || 'джарвис')) <= 2 && norm(m[1])[0] === norm(wakeWord || 'джарвис')[0]) t = t.slice(m[0].length);
+    }
     return t.replace(/^[\s,.:;!?—-]+/, '').replace(/[.!?…]+$/, '').trim();
   }
 

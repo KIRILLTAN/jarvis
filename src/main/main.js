@@ -15,6 +15,7 @@ const localLLM = require('./localLLM');
 app.commandLine.appendSwitch('disable-features', 'SpareRendererForSitePerProcess,MediaSessionService,HardwareMediaKeyHandling,WebRtcHideLocalIpsWithMdns');
 const apps = require('./apps');
 const sysinfo = require('./sysinfo');
+const understand = require('./understand');
 const skills = require('./skills');
 const { PrinterMonitor } = require('./printer');
 const { ToolRunner, runHelper } = require('./tools');
@@ -424,8 +425,9 @@ function setupIpc() {
       return (await skills.quick(t, appOpts())) || !!(await skills.split(t, appOpts()));
     } catch (e) { console.error('quick', e); return false; }
   });
+  ipcMain.handle('voice:in-call', () => require('./calls').active());
   let lastSaid = '';
-  ipcMain.on('agent:ask', async (_e, { text, source, info }) => {
+  ipcMain.on('agent:ask', async (_e, { text, source, info, alt }) => {
     const t0 = Date.now();
     if (source === 'voice') {
       recentHeard.unshift(text);
@@ -436,7 +438,7 @@ function setupIpc() {
     const my = askSeq;
     const old = () => my !== askSeq; // stopped, or replaced by a newer question meanwhile
     // How long each command took and who answered it, to find slow or missed ones later (kept on this PC only).
-    const note = (who) => logLine(`${source} «${String(text).slice(0, 80)}» -> ${who}, ${Date.now() - t0} ms${info ? ` (recognition ${info})` : ''}`);
+    const note = (who) => logLine(`${source} «${String(text).slice(0, 80)}» -> ${who}, ${Date.now() - t0} ms${info ? ` (recognition ${info})` : ''}${alt && alt !== text ? ` (first heard «${String(alt).slice(0, 80)}»)` : ''}`);
     // Spoken in English: the quick commands understand the Russian verbs, so map the common ones.
     const local = englishToLocal(text);
     if (/^(повтори|что ты сказал|повтори (последнее|ещ[её] раз|ответ))$/.test(skills.clean(local)) && lastSaid) {
@@ -452,6 +454,16 @@ function setupIpc() {
       if (r) got.push(r);
     }
     if (old()) return;
+    let fixed = '';
+    if (!got.length && !sysinfo.isQuestion(text)) {
+      // Heard badly? What the other recogniser heard, then the closest known command by sound.
+      const other = alt && alt !== text ? englishToLocal(applySpeechFixes(String(alt))) : '';
+      fixed = other && await skills.quick(other, appOpts()) ? other : await understand.repair([local, other]).catch((e) => { console.error('repair', e); return null; });
+      if (old()) return;
+      const r = fixed && await runLocal(fixed);
+      if (old()) return;
+      if (r) got.push(r); else fixed = '';
+    }
     if (got.length) {
       for (const r of got) {
         if (r.panel) send('panel:show', { id: `skill-${r.skill}`, icon: '✨', size: 'normal', ...r.panel });
@@ -459,7 +471,7 @@ function setupIpc() {
       }
       const say = got.map((r) => r.say).filter(Boolean).join(' ');
       if (say) lastSaid = say;
-      note(got.map((r) => r.skill).join('+'));
+      note(got.map((r) => r.skill).join('+') + (fixed ? ` (understood as «${fixed}»)` : ''));
       send('agent:event', say ? { type: 'done', text: say, source } : { type: 'done', text: '', quiet: true, source });
       return;
     }

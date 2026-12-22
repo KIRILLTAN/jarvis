@@ -169,7 +169,7 @@
     statusEl.textContent = 'Думаю…';
     window.Sounds.play('send');
     setView('thinking');
-    api.ask(text, source, source === 'voice' ? Voice.lastInfo || '' : '');
+    api.ask(text, source, source === 'voice' ? Voice.lastInfo || '' : '', source === 'voice' ? Voice.lastAlt || '' : '');
   }
 
   promptEl.addEventListener('keydown', (e) => {
@@ -565,7 +565,7 @@
     window.Sounds.setEnabled(s.sounds !== false);
     document.documentElement.classList.toggle('lite', !!s.liteActive);
     applyTheme(await api.getTheme());
-    Voice.configure({ micDeviceId: s.micDeviceId, language: s.language, wakeEnabled: s.wakeEnabled, wakeWord: s.wakeWord, speechDefect: !!s.speechDefect, listenWait: Number(s.listenWait) || 4, english: s.understandEnglish !== false && s.speechEngine === 'vosk', whisper: s.speechEngine !== 'vosk' });
+    Voice.configure({ micDeviceId: s.micDeviceId, language: s.language, wakeEnabled: s.wakeEnabled, wakeWord: s.wakeWord, speechDefect: !!s.speechDefect, listenWait: Number(s.listenWait) || 4, ignoreInTalk: !!s.ignoreInTalk, english: s.understandEnglish !== false && s.speechEngine === 'vosk', whisper: s.speechEngine !== 'vosk' });
     if (!s.wakeEnabled) micDot.className = 'dot mic-dot';
   }
 

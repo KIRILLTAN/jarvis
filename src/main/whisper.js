@@ -20,7 +20,7 @@ const MODEL_SOURCES = [
   'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/',
   'https://hf-mirror.com/ggerganov/whisper.cpp/resolve/main/',
 ];
-const PROMPT = 'Джарвис, открой Steam. Запусти Discord и Telegram. Включи YouTube. Открой Counter-Strike 2, Arc Raiders, Minecraft. Сделай громче.';
+const PROMPT = 'Джарвис, открой Steam. Запусти Discord и Telegram. Включи YouTube. Открой Counter-Strike 2, Arc Raiders, Minecraft. Открой библиотеку Steam, магазин Steam. Сделай громче. Сверни окно, закрой вкладку.';
 // Things Whisper "hears" in silence (it was trained on subtitles).
 const HALLUCINATION = /субтитр|продолжение следует|dimatorzok|редактор субтитров|корректор [а-яё]\.|спасибо за просмотр|подписывайтесь на канал|thank you for watching|amara\.org|^[\s.,!?…-]*$/i;
 

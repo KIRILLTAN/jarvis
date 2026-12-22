@@ -186,4 +186,4 @@ async function openFromCommand(text, opts = {}) {
   return best.app.Name;
 }
 
-module.exports = { list, find, launch, match, openFromCommand, phonetic, score, alias };
+module.exports = { ALIASES, list, find, launch, match, openFromCommand, phonetic, score, alias };

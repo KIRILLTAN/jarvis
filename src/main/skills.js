@@ -1009,9 +1009,13 @@ const SKILLS = [
 function clean(text) {
   return String(text).toLowerCase().replace(/ё/g, 'е')
     .replace(/^\s*(джарвис|jarvis)[\s,]*/i, '')
+    // The name as the recogniser sometimes writes it: «Джаррис», «Джервис», «Чарвис».
+    .replace(/^\s*(дж|ж|ч|дз)[аеэя][а-я]{0,2}[рлв][а-я]{0,2}[ие][сзш][а-я]?[\s,.!]+(?=\S)/, '')
     .replace(/[!?«»"“”;]/g, ' ')
     .replace(/[.,:](?!\d)|(?<!\d)[.,:]/g, ' ') // keep "2.5", "13,8" and "18:30"
-    .replace(/(^|\s)(пожалуйста|плиз|сэр)(?=\s|$)/g, ' ')
+    .replace(/(^|\s)(пожалуйста|плиз|сэр|короче|типа)(?=\s|$)/g, ' ')
+    // Swearing in the middle of a command changes nothing in it.
+    .replace(/(^|\s)(бля(ть|дь|ха)?|блин(?=\s+\S)|сука|нахуй|нахер|на ?хрен|пиздец|ебан[а-я]*|еб[уа]ч[а-я]*|гребан[а-я]*|чертов[а-я]*)(?=\s|$)/g, ' ')
     .replace(/\s+/g, ' ').trim()
     .replace(/^((а|и|ну|эй|так|слушай|скажи|подскажи|давай|быстро|быстренько|теперь|(ты )?(можешь|сможешь|можете|мог бы)( ты)?( мне)?) )+(?=\S)/, '')
     // The recogniser and people say the verb in many ways: one form for all the rules below.
@@ -1078,4 +1082,4 @@ async function handle(text, ctx) {
   return null;
 }
 
-module.exports = { handle, quick, split, battery, batteryPhrase, parseNumber, clean, calc, wordsToDigits };
+module.exports = { STEAM_RE, handle, quick, split, battery, batteryPhrase, parseNumber, clean, calc, wordsToDigits };
